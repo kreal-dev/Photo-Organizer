@@ -11,6 +11,11 @@ FOUNDATION_EXPORT NSDate *_Nullable PODateFromFileName(NSString *name);
 /// SHA-256 of the file's contents as lowercase hex — the same as POPhotoItem.contentHash; nil when it can't be read.
 FOUNDATION_EXPORT NSString *_Nullable POContentHashOfFile(NSURL *url);
 
+/// The Windows app's data folder that holds `item` (recognition.bin, or "scans" with its .bin files) for a library: the
+/// Mac app's own (where it may have been copied), then the Windows profile on the library's disk — AppData/Roaming/Photo
+/// Organizer at its top or under Users/<name>. Nil when there is none.
+FOUNDATION_EXPORT NSURL *_Nullable POWindowsCacheFolder(NSURL *rootURL, NSString *item);
+
 typedef NS_ENUM(NSInteger, POScanPhase) {
     POScanPhaseEnumerating,   // total is unknown (0), done = images found so far
     POScanPhaseMetadata,

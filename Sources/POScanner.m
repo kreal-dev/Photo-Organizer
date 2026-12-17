@@ -163,7 +163,8 @@ static void POReadVideoMetadata(POPhotoItem *item) {
         for (int i = 0; i < 8; i++) [name appendFormat:@"%02x", digest[i]];
         _fileURL = [folder URLByAppendingPathComponent:[name stringByAppendingString:@".plist"]];
         _records = [NSMutableDictionary dictionary];
-        POImportWindowsScanCache(appData, rootURL, _fileURL);
+        NSURL *windows = POWindowsCacheFolder(rootURL, @"scans");
+        if (windows) POImportWindowsScanCache(windows, rootURL, _fileURL);
         [POScanCache load:_fileURL into:_records];
         _recordsByNameAndSize = [NSMutableDictionary dictionary];
         // A folder opened for the first time at this place — moved or copied from another (another disk, another
@@ -195,7 +196,7 @@ static NSString *POStampAtPath(NSString *path) {
 }
 
 /// Takes over the cache of another folder when it describes this one: its files under the same relative paths, of
-/// the same sizes and modification times (which a move or a copy keeps). Of 400 records sampled, those whose file is
+/// the same sizes. Of 400 records sampled, those whose file is
 /// here are judged — a cache keeps records of files since moved within the folder (organized into years) or gone — and
 /// at least half of them, ten or more, must be unchanged. The cache with most such files wins. NO when none fits.
 - (BOOL)adoptCacheIn:(NSURL *)folder forRoot:(NSURL *)rootURL {
@@ -221,7 +222,10 @@ static NSString *POStampAtPath(NSString *path) {
             NSString *stamp = POStampAtPath([rootURL.path stringByAppendingPathComponent:key]);
             if (stamp) {
                 present++;
-                if ([records[key][@"stamp"] isEqual:stamp]) matched++;
+                // The same file is the same name and size: a copy to another disk (or another system) changes its time.
+                NSString *old = records[key][@"stamp"];
+                if ([old isKindOfClass:NSString.class] &&
+                    [[old componentsSeparatedByString:@"-"].firstObject isEqual:[stamp componentsSeparatedByString:@"-"].firstObject]) matched++;
             }
             if (sampled >= 400) break;
         }
@@ -241,6 +245,31 @@ static NSString *POFileStamp(POPhotoItem *item) {
     struct stat info;
     if (stat(item.url.fileSystemRepresentation, &info) != 0) return nil;
     return [NSString stringWithFormat:@"%lld-%ld.%09ld", (long long)info.st_size, (long)info.st_mtimespec.tv_sec, (long)info.st_mtimespec.tv_nsec];
+}
+
+static BOOL POWindowsFolderHas(NSURL *folder, NSString *item) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![item isEqualToString:@"scans"]) return [fm fileExistsAtPath:[folder URLByAppendingPathComponent:item].path];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:[folder URLByAppendingPathComponent:@"scans"].path error:NULL])
+        if ([name.pathExtension.lowercaseString isEqualToString:@"bin"]) return YES;
+    return NO;
+}
+
+NSURL *POWindowsCacheFolder(NSURL *rootURL, NSString *item) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSMutableArray<NSURL *> *candidates = [NSMutableArray array];
+    NSURL *support = [fm URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask appropriateForURL:nil create:NO error:NULL];
+    if (support) [candidates addObject:[support URLByAppendingPathComponent:@"Photo Organizer" isDirectory:YES]];
+    NSURL *volume = nil;
+    [rootURL getResourceValue:&volume forKey:NSURLVolumeURLKey error:NULL];
+    if (volume && ![volume.path isEqualToString:@"/"]) {
+        [candidates addObject:[volume URLByAppendingPathComponent:@"AppData/Roaming/Photo Organizer" isDirectory:YES]];
+        NSURL *users = [volume URLByAppendingPathComponent:@"Users" isDirectory:YES];
+        for (NSString *user in [fm contentsOfDirectoryAtPath:users.path error:NULL])
+            [candidates addObject:[users URLByAppendingPathComponent:[user stringByAppendingPathComponent:@"AppData/Roaming/Photo Organizer"] isDirectory:YES]];
+    }
+    for (NSURL *folder in candidates) if (POWindowsFolderHas(folder, item)) return folder;
+    return nil;
 }
 
 /// The Windows cache stores the same scan records in a binary format. Convert it before reading
@@ -287,7 +316,7 @@ static void POImportWindowsScanCache(NSURL *support, NSURL *rootURL, NSURL *dest
 }
 
 static NSString *PONameSizeKey(NSString *path, unsigned long long size) {
-    return [NSString stringWithFormat:@"%@|%llu", path.lastPathComponent.lowercaseString, size];
+    return [NSString stringWithFormat:@"%@|%llu", path.lastPathComponent.precomposedStringWithCanonicalMapping.lowercaseString, size];
 }
 
 - (void)indexRecordAtPath:(NSString *)path {
@@ -295,10 +324,11 @@ static NSString *PONameSizeKey(NSString *path, unsigned long long size) {
     NSString *stamp = record[@"stamp"];
     unsigned long long size = 0;
     if (![stamp isKindOfClass:NSString.class] || sscanf(stamp.UTF8String, "%llu", &size) != 1) return;
+    // The same name and size is the same file, wherever it moved. Of two records of it, the one already read wins.
     NSString *key = PONameSizeKey(path, size);
-    id previous = _recordsByNameAndSize[key];
-    if (!previous) _recordsByNameAndSize[key] = path;
-    else if (![previous isEqual:path]) _recordsByNameAndSize[key] = NSNull.null;
+    NSString *previous = _recordsByNameAndSize[key];
+    if (previous && ![previous isEqual:path] && [_records[previous][@"read"] boolValue] && ![record[@"read"] boolValue]) return;
+    _recordsByNameAndSize[key] = path;
 }
 
 /// The record of the file when it has not changed since it was made, or nil.

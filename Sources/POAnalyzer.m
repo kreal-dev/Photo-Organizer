@@ -8,6 +8,7 @@
 #import "POObjectIndex.h"
 #import "POPictureText.h"
 #import "POKinds.h"
+#import "POScanner.h"
 #import <Vision/Vision.h>
 #import <ImageIO/ImageIO.h>
 #import <AVFoundation/AVFoundation.h>
@@ -61,12 +62,19 @@ static NSDictionary *POAnalysisIdentityForKey(NSString *key) {
 }
 
 static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) {
-    return [NSString stringWithFormat:@"%@\x1f%llu", name.lowercaseString, size];
+    // A name written on Windows (NFC) and read back on a Mac disk (often NFD) is the same name.
+    return [NSString stringWithFormat:@"%@\x1f%llu", name.precomposedStringWithCanonicalMapping.lowercaseString, size];
 }
 
 @implementation POAnalysisCache {
     NSMutableDictionary<NSString *, NSDictionary *> *_records;
-    NSMutableDictionary<NSString *, id> *_recordsByNameAndSize; // cache key, or NSNull when ambiguous
+    NSMutableDictionary<NSString *, id> *_recordsByNameAndSize; // name and size → cache key: one file, whatever disk or system it is on
+    // What the Windows app found in this library, converted (recognition-imports): read with the Mac's records but not
+    // written back into analysis.plist, which would grow by hundreds of megabytes and be rewritten every 500 results.
+    NSMutableDictionary<NSString *, NSDictionary *> *_imported;
+    // Records of older Mac builds keyed by disk, file number, size and time, without the name: found again by the size
+    // and the time alone (a disk's number and the file's change with every mount and copy), then given their name.
+    NSMutableDictionary<NSString *, id> *_legacyBySizeAndTime;
     NSUInteger _unsaved;
     NSURL *_libraryRootURL;
     NSMutableSet<NSString *> *_preparedRoots;
@@ -111,7 +119,7 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
             [self indexRecord:key record:old];
             _unsaved++;
         }
-        if (_records[key]) return key;
+        if (_records[key] || _imported[key]) return key;
 
         // Windows recognition records are keyed by this library's relative name and size.
         if (_libraryRootURL && [url.path hasPrefix:[_libraryRootURL.path stringByAppendingString:@"/"]]) {
@@ -120,13 +128,29 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
             NSString *encodedPath = [[relativeData base64EncodedStringWithOptions:0] stringByReplacingOccurrencesOfString:@"/" withString:@"_"];
             encodedPath = [[encodedPath stringByReplacingOccurrencesOfString:@"+" withString:@"-"] stringByReplacingOccurrencesOfString:@"=" withString:@""];
             NSString *windowsKey = [NSString stringWithFormat:@"windows|%@|%llu", encodedPath, (unsigned long long)info.st_size];
-            if (_records[windowsKey]) return windowsKey;
+            if (_records[windowsKey] || _imported[windowsKey]) return windowsKey;
         }
 
         // A name and size can move between folders and volumes. The index is built once, not by walking the whole
         // cache for every photo (which made a 50,000-file library take billions of comparisons).
         id match = _recordsByNameAndSize[POAnalysisNameSizeKey(name, (unsigned long long)info.st_size)];
         if ([match isKindOfClass:NSString.class]) return match;
+
+        // A record of an older Mac build has no name: the same size and time of the last change find it, and it is
+        // given this file's name, so that from now on the name and the size are enough.
+        NSString *sizeAndTime = [NSString stringWithFormat:@"%lld-%ld", (long long)info.st_size, (long)info.st_mtimespec.tv_sec];
+        NSString *nameless = _legacyBySizeAndTime[sizeAndTime];
+        if (nameless && _records[nameless]) {
+            NSMutableDictionary *record = [_records[nameless] mutableCopy];
+            record[@"name"] = name;
+            record[@"size"] = @(info.st_size);
+            [_records removeObjectForKey:nameless];
+            [_legacyBySizeAndTime removeObjectForKey:sizeAndTime];
+            _records[key] = record;
+            [self indexRecord:key record:record];
+            _unsaved++;
+            return key;
+        }
     }
     return [legacy stringByAppendingString:suffix];
 }
@@ -150,14 +174,15 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
     NSURL *support = [NSFileManager.defaultManager URLForDirectory:NSApplicationSupportDirectory inDomain:NSUserDomainMask
                                                  appropriateForURL:nil create:YES error:NULL];
     NSURL *appData = [support URLByAppendingPathComponent:@"Photo Organizer" isDirectory:YES];
+    NSURL *windows = POWindowsCacheFolder(rootURL, @"recognition.bin");
     NSURL *imports = [appData URLByAppendingPathComponent:@"recognition-imports" isDirectory:YES];
     [NSFileManager.defaultManager createDirectoryAtURL:imports withIntermediateDirectories:YES attributes:nil error:NULL];
     NSURL *output = [imports URLByAppendingPathComponent:[hex stringByAppendingPathExtension:@"plist"]];
-    NSURL *source = [appData URLByAppendingPathComponent:@"recognition.bin"];
+    NSURL *source = [windows URLByAppendingPathComponent:@"recognition.bin"];
     NSDate *sourceDate = nil, *outputDate = nil;
     [source getResourceValue:&sourceDate forKey:NSURLContentModificationDateKey error:NULL];
     [output getResourceValue:&outputDate forKey:NSURLContentModificationDateKey error:NULL];
-    if (!sourceDate) return;
+    if (!windows || !sourceDate) return;
 
     if (!outputDate || [outputDate compare:sourceDate] == NSOrderedAscending) {
         NSURL *script = [NSBundle.mainBundle URLForResource:@"import_windows_recognition" withExtension:@"py"];
@@ -174,7 +199,7 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
         if (!python) return;
         NSTask *task = [NSTask new];
         task.executableURL = [NSURL fileURLWithPath:python];
-        task.arguments = @[@"-I", script.path, @"--root", root, @"--support", appData.path, @"--output", output.path];
+        task.arguments = @[@"-I", script.path, @"--root", root, @"--support", windows.path, @"--output", output.path];
         task.standardInput = NSFileHandle.fileHandleWithNullDevice;
         task.standardOutput = NSFileHandle.fileHandleWithNullDevice;
         task.standardError = NSFileHandle.fileHandleWithNullDevice;
@@ -186,10 +211,7 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
     if (![imported isKindOfClass:NSDictionary.class]) return;
     @synchronized (self) {
         [imported enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSDictionary *record, BOOL *stop) {
-            if (![record isKindOfClass:NSDictionary.class]) return;
-            NSMutableDictionary *merged = [_records[key] mutableCopy] ?: [NSMutableDictionary dictionary];
-            [merged addEntriesFromDictionary:record];
-            _records[key] = merged;
+            if ([record isKindOfClass:NSDictionary.class]) self->_imported[key] = record;
         }];
         [self rebuildNameSizeIndex];
     }
@@ -199,6 +221,7 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
     if ((self = [super init])) {
         NSDictionary *saved = [NSDictionary dictionaryWithContentsOfURL:POAnalysisCache.fileURL];
         _records = [saved isKindOfClass:NSDictionary.class] ? [saved mutableCopy] : [NSMutableDictionary dictionary];
+        _imported = [NSMutableDictionary dictionary];
         [self rebuildNameSizeIndex];
     }
     return self;
@@ -209,21 +232,36 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
     NSNumber *size = record[@"size"];
     if (![name isKindOfClass:NSString.class] || ![size isKindOfClass:NSNumber.class]) return;
     NSString *indexKey = POAnalysisNameSizeKey(name, size.unsignedLongLongValue);
-    id previous = _recordsByNameAndSize[indexKey];
-    if (!previous) _recordsByNameAndSize[indexKey] = key;
-    else if (![previous isEqual:key]) _recordsByNameAndSize[indexKey] = NSNull.null;
+    // The same name and size is the same file (copied, moved, on another system). Of two records of it the fuller wins.
+    NSString *previous = _recordsByNameAndSize[indexKey];
+    if (previous && ![previous isEqual:key]) {
+        NSDictionary *other = _records[previous] ?: _imported[previous];
+        if (other.count > record.count) return;
+    }
+    _recordsByNameAndSize[indexKey] = key;
 }
 
 - (void)rebuildNameSizeIndex {
-    _recordsByNameAndSize = [NSMutableDictionary dictionaryWithCapacity:_records.count];
+    _recordsByNameAndSize = [NSMutableDictionary dictionaryWithCapacity:_records.count + _imported.count];
+    _legacyBySizeAndTime = [NSMutableDictionary dictionary];
+    [_imported enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSDictionary *record, BOOL *stop) {
+        [self indexRecord:key record:record];
+    }];
     [_records enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSDictionary *record, BOOL *stop) {
         [self indexRecord:key record:record];
+        if (record[@"name"] || [key containsString:@"|"]) return;
+        NSArray<NSString *> *numbers = [key componentsSeparatedByString:@"-"];
+        if (numbers.count != 4) return;
+        NSString *sizeAndTime = [NSString stringWithFormat:@"%@-%@", numbers[2], numbers[3]];
+        // Two nameless records of one size and time: two copies of a file on two disks, or two files. The fuller one.
+        NSString *previous = self->_legacyBySizeAndTime[sizeAndTime];
+        if (!previous || [self->_records[previous] count] < record.count) self->_legacyBySizeAndTime[sizeAndTime] = key;
     }];
 }
 
 - (NSDictionary *)recordForKey:(NSString *)key {
     @synchronized (self) {
-        return _records[key];
+        return _records[key] ?: _imported[key];
     }
 }
 
@@ -231,7 +269,7 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
        visualHash:(NSNumber *)visualHash forKey:(NSString *)key {
     BOOL shouldSave;
     @synchronized (self) {
-        NSMutableDictionary *record = [_records[key] mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSMutableDictionary *record = [(_records[key] ?: _imported[key]) mutableCopy] ?: [NSMutableDictionary dictionary];
         [record addEntriesFromDictionary:POAnalysisIdentityForKey(key) ?: @{}];
         if (labels) record[@"l"] = labels;
         if (faces) record[@"f"] = faces;
@@ -251,7 +289,7 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
 - (void)setText:(NSString *)text atEdge:(BOOL)atEdge forKey:(NSString *)key {
     BOOL shouldSave;
     @synchronized (self) {
-        NSMutableDictionary *record = [_records[key] mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSMutableDictionary *record = [(_records[key] ?: _imported[key]) mutableCopy] ?: [NSMutableDictionary dictionary];
         [record addEntriesFromDictionary:POAnalysisIdentityForKey(key) ?: @{}];
         record[@"t"] = text;
         record[@"te"] = @(atEdge);
@@ -265,7 +303,7 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
 - (void)setKindVectors:(NSArray<NSData *> *)vectors forKey:(NSString *)key {
     BOOL shouldSave;
     @synchronized (self) {
-        NSMutableDictionary *record = [_records[key] mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSMutableDictionary *record = [(_records[key] ?: _imported[key]) mutableCopy] ?: [NSMutableDictionary dictionary];
         [record addEntriesFromDictionary:POAnalysisIdentityForKey(key) ?: @{}];
         // "k", the centre alone, came first: the two views replace it.
         [record removeObjectForKey:@"k"];
@@ -279,7 +317,7 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
 
 - (void)setFaceBoxes:(NSArray *)boxes forKey:(NSString *)key {
     @synchronized (self) {
-        NSMutableDictionary *record = [_records[key] mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSMutableDictionary *record = [(_records[key] ?: _imported[key]) mutableCopy] ?: [NSMutableDictionary dictionary];
         [record addEntriesFromDictionary:POAnalysisIdentityForKey(key) ?: @{}];
         record[@"b"] = boxes;
         _records[key] = record;
@@ -291,7 +329,7 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
 - (void)setPeopleCount:(NSInteger)count forKey:(NSString *)key {
     BOOL shouldSave;
     @synchronized (self) {
-        NSMutableDictionary *record = [_records[key] mutableCopy] ?: [NSMutableDictionary dictionary];
+        NSMutableDictionary *record = [(_records[key] ?: _imported[key]) mutableCopy] ?: [NSMutableDictionary dictionary];
         [record addEntriesFromDictionary:POAnalysisIdentityForKey(key) ?: @{}];
         record[@"p"] = @(count);
         _records[key] = record;
@@ -316,7 +354,9 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
 - (void)removeAll {
     @synchronized (self) {
         [_records removeAllObjects];
+        [_imported removeAllObjects];
         [_recordsByNameAndSize removeAllObjects];
+        [_legacyBySizeAndTime removeAllObjects];
         _unsaved = 1;
     }
     [self save];
