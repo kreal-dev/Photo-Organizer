@@ -226,6 +226,15 @@ static NSString *POSubSeconds(NSURL *url) {
     return sub;
 }
 
+/// Two camera numbers close enough to be frames of one burst: the same prefix, at most 20 apart.
+static BOOL POBurstNumbers(NSString *a, NSString *b) {
+    NSCharacterSet *digits = NSCharacterSet.decimalDigitCharacterSet;
+    NSRange da = [a rangeOfCharacterFromSet:digits], db = [b rangeOfCharacterFromSet:digits];
+    if (da.location == NSNotFound || db.location == NSNotFound) return YES;
+    if (![[a substringToIndex:da.location] isEqualToString:[b substringToIndex:db.location]]) return YES;
+    return labs([a substringFromIndex:da.location].integerValue - [b substringFromIndex:db.location].integerValue) <= 20;
+}
+
 static BOOL POAreCopies(POPhotoItem *a, POPhotoItem *b) {
     if (a.pixelWidth <= 0 || a.pixelHeight <= 0 || b.pixelWidth <= 0 || b.pixelHeight <= 0) return NO;
     double aspectA = (double)a.pixelWidth / a.pixelHeight, aspectB = (double)b.pixelWidth / b.pixelHeight;
@@ -238,8 +247,10 @@ static BOOL POAreCopies(POPhotoItem *a, POPhotoItem *b) {
     // A burst takes several frames in one second, alike but for closed eyes or a turned head — fewer pixels than any
     // comparison can tell from compression: the camera's numbers (IMG_1218, IMG_1219) or the fractions of the second
     // it wrote (.365, .609) tell them apart. Copies of one shot keep both. The same as on Windows.
+    // Numbers far apart are no burst: the same picture saved again got another number (an old photo saved into iCloud
+    // in 2023 is IMG_5597, its copy from Google Photos IMG_1528) — the pixels decide.
     NSString *numberA = POCameraNumber(a), *numberB = POCameraNumber(b);
-    if (numberA && numberB && ![numberA isEqualToString:numberB]) return NO;
+    if (numberA && numberB && ![numberA isEqualToString:numberB] && POBurstNumbers(numberA, numberB)) return NO;
     if (a.dateSource == PODateSourceEXIF && b.dateSource == PODateSourceEXIF) {
         NSString *subA = POSubSeconds(a.url), *subB = POSubSeconds(b.url);
         if (subA && subB && ![subA isEqualToString:subB]) return NO;
@@ -409,6 +420,31 @@ static POPhotoItem *POTrustedDate(NSArray<POPhotoItem *> *members) {
     return own.firstObject;
 }
 
+/// No copy has a date of its own: the earliest of what they have — the year of the folder one is in (a Google Photos
+/// one: the year Google gives it), the file's date, the numbered shots around it — goes to every other whose date is
+/// later and of another year: a picture is older than any copy of it. Old photos saved again into iCloud in 2023 have
+/// 2023 as the file's date, while their copies from Google Photos are in 2010, 2011, 2014. As on Windows.
+static NSUInteger POShareWeakDates(NSArray<POPhotoItem *> *members) {
+    POPhotoItem *source = nil;
+    for (POPhotoItem *item in members) {
+        if (item.isUndated || item.dateSource == PODateSourceCopy) continue;
+        if (!source || [item.date compare:source.date] == NSOrderedAscending) source = item;
+    }
+    if (!source) return 0;
+    NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+    NSInteger year = [calendar component:NSCalendarUnitYear fromDate:source.date];
+    NSUInteger shared = 0;
+    for (POPhotoItem *copy in members) {
+        if (copy == source || copy.dateSource == PODateSourceManual) continue;
+        if (!copy.isUndated && [calendar component:NSCalendarUnitYear fromDate:copy.date] == year) continue;
+        copy.date = source.date;
+        copy.dateSource = source.dateSource == PODateSourceTakeoutFolder ? PODateSourceTakeoutFolder
+                        : source.dateSource == PODateSourceNeighborsMonth ? PODateSourceNeighborsMonth : PODateSourceCopy;
+        shared++;
+    }
+    return shared;
+}
+
 /// Gives every copy of a set the right date: one without a date of its own gets it, and so does one whose own date is
 /// another moment — an export that wrote its own time into the file (Google's). See POTrustedDate. As on Windows.
 + (NSUInteger)shareDatesInSets:(NSArray<NSArray<POPhotoItem *> *> *)sets {
@@ -420,7 +456,10 @@ static POPhotoItem *POTrustedDate(NSArray<POPhotoItem *> *members) {
             [members addObjectsFromArray:item.duplicates ?: @[]];   // exact twins too
         }
         POPhotoItem *source = POTrustedDate(members);
-        if (!source) continue;
+        if (!source) {
+            shared += POShareWeakDates(members);
+            continue;
+        }
         for (POPhotoItem *copy in members) {
             if (copy == source || copy.dateSource == PODateSourceManual) continue;
             // The same moment, maybe written in another time zone: its own date stays. A date given by hand goes only to

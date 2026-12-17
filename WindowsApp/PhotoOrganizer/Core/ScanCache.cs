@@ -37,7 +37,7 @@ public sealed class ScanCache : IDisposable
         int records = Load(_path, _entries, out bool damaged, out bool upgraded);
         // A folder opened for the first time at this place — moved or copied from another (another disk, another
         // name): the cache of its old place fits its files and is taken over, so nothing is read again.
-        bool adopted = records == 0 && !damaged && Adopt(root, directory);
+        bool adopted = records == 0 && !damaged && (Adopt(root, directory) || AdoptMac(root));
         if (damaged || upgraded || adopted || records == 0 || records > _entries.Count * 2 + 200) Rewrite();
         foreach (var (key, entry) in _entries) Place(key, entry);
     }
@@ -53,35 +53,29 @@ public sealed class ScanCache : IDisposable
     static string NameOf(string relativePath) => relativePath[(relativePath.LastIndexOfAny(['/', '\\']) + 1)..];
 
     /// <summary>
-    /// Notes where the record of this name and size is (called with the lock held, or before others can see it). Two
-    /// records of one name and size are one file when they read the same (moved, and read again at its new place — a
-    /// cache keeps the records of both places): the later place stands. Otherwise they are two files, and neither is
-    /// taken for a file found elsewhere.
+    /// Notes where the record of this name and size is (called with the lock held, or before others can see it). One
+    /// name and size is one file, wherever it moved and whichever system read it: the latest place stands, unless
+    /// nothing has been read at it yet while something was at the other.
     /// </summary>
     void Place(string relativePath, Entry entry, bool scanning = false)
     {
-        var name = (NameOf(relativePath), entry.Size);
-        if (!_byName.TryGetValue(name, out string? place) || place == null ||
-            string.Equals(place, relativePath, StringComparison.OrdinalIgnoreCase))
-        {
-            if (place == null && _byName.ContainsKey(name)) return;
-            _byName[name] = relativePath;
+        var name = (NameOf(relativePath).Normalize(NormalizationForm.FormC), entry.Size);
+        if (scanning && entry.Hash == null && entry.Metadata == null && _byName.TryGetValue(name, out string? place) &&
+            place != null && _entries.TryGetValue(place, out var known) && (known.Hash != null || known.Metadata != null))
             return;
-        }
-        // Nothing read from it yet while scanning: decided when something is.
-        if (scanning && entry.Hash == null && entry.Metadata == null) return;
-        _byName[name] = !_entries.TryGetValue(place, out var known) || Same(known, entry) ? relativePath : null;
+        _byName[name] = relativePath;
     }
 
     /// <summary>
-    /// Two records of one name and size are of one file: by the content hash when both have it (only files that may be
-    /// duplicates are hashed), or else by the capture date, pixel size, length and place read from them.
+    /// A folder the Mac app has read and this one has not: its scan (MacCache.Scan) is taken over, so nothing is read
+    /// again. False when there is none that fits.
     /// </summary>
-    static bool Same(Entry a, Entry b)
+    bool AdoptMac(string root)
     {
-        if (a.Hash != null && b.Hash != null) return a.Hash == b.Hash;
-        return a.Metadata is { } x && b.Metadata is { } y && x.Width == y.Width && x.Height == y.Height &&
-               x.Duration == y.Duration && x.Date == y.Date && x.Latitude == y.Latitude && x.Longitude == y.Longitude;
+        if (MacCache.Scan(root) is not { } scan) return false;
+        foreach (var (relative, record) in scan)
+            _entries[relative] = new Entry(record.Size, 0, record.Metadata, record.Hash);
+        return true;
     }
 
     /// <summary>
@@ -235,7 +229,7 @@ public sealed class ScanCache : IDisposable
         {
             if (_entries.TryGetValue(item.RelativePath, out var entry) && entry.Size == item.FileSize) return entry;
             // Moved to another subfolder: the record of the one file of this name and size.
-            return _byName.TryGetValue((NameOf(item.RelativePath), item.FileSize), out string? place) && place != null &&
+            return _byName.TryGetValue((NameOf(item.RelativePath).Normalize(NormalizationForm.FormC), item.FileSize), out string? place) && place != null &&
                    _entries.TryGetValue(place, out entry) && entry.Size == item.FileSize ? entry : null;
         }
     }

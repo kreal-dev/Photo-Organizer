@@ -123,6 +123,24 @@ models are downloaded the same way, nothing else is needed.
 - **Several folders at once** — open several folders (or drop them on the window), or add one with the folder-plus
   button: they are scanned together, copies are found across them, and organizing puts everything into one folder —
   the first one, or any other chosen under *Put into*.
+- **Make Like the Reference…** (File menu on the Mac; the folders menu under the library's name on Windows) — two
+  copies of one archive on two drives brought to the same state. One folder is the reference, sorted as it should be,
+  and is not changed at all; the other is made the same. A file is the same one on both when it has the same name and
+  size. On the other drive:
+  - a file the reference has in another folder is **moved** into the reference's folder for it;
+  - a file of the reference it lacks is **copied** there, into the same folder;
+  - a copy the reference got rid of — an exact copy or a lesser version of a picture it has — goes to the
+    **Trash / Recycle Bin**, only while what it is a copy of stays;
+  - any other file only that drive has stays where it is.
+  It is offered once recognition and the search for similar copies have gone through both folders (the extra copies
+  are found by their pictures). The window says first how many files are in place, to move, to copy, to the Trash and
+  kept; moving and copying are undone with ⌘Z / Ctrl+Z and written to the move journal.
+- **One cache for the Mac and Windows** — what a scan read and what recognition found is found again by the file's
+  name and size, on any disk and on either system. The Mac app reads the Windows app's cache (`recognition.bin`,
+  `scans\*.bin`) from its own folder or from the library's disk (`AppData/Roaming/Photo Organizer`, at the top or
+  under `Users/<name>`); the Windows app reads the Mac app's (`analysis.plist`, `Scans/*.plist`) from its own folder or
+  from `Library/Application Support/Photo Organizer` on the library's disk. Capture dates and content hashes come over
+  the same on both.
 - **The real capture date**, not the date the file was copied:
   - EXIF for photos; QuickTime / MP4 metadata for videos (with the 1904 / 1970 epoch bugs of some cameras fixed);
   - a date in the file name (`IMG_20160714_…`, `20220909_145141.mp4`, `IMG-20160714-WA0001`, `Screenshot 2019-07-14…`);
@@ -133,12 +151,19 @@ models are downloaded the same way, nothing else is needed.
     `Фото 2016 г`) — the year Google Photos gives the file — or one named by the year (`2016`, `2016 год`, also as a
     folder further up: `2016/2016-04`), so organizing a library again keeps it in its year; it goes into that year's
     folder, not into a month.
+  - the file's own date, when nothing else dates it and it is the shot's: files downloaded from iCloud keep the date
+    Photos gives the picture. Not on a day files were copied (a day on which the files with a date of their own mostly
+    have another one, or 200 and more files have none): the file date there is only the day of the copy.
+  - Copies of one picture without a date of their own take the earliest of what they have — an old photo saved again
+    into iCloud in 2023 takes the year of its copy from Google Photos (2010). Camera numbers far apart (more than 20)
+    are no burst: the same picture saved again under another number is still found as a copy.
   - Other files with no reliable date are **not guessed into a year**: they go to **No Date**, and **Suggested Dates**
     groups them by rule (“from the folder name *2016*”, “like the neighbouring files IMG_0541 and IMG_0543”) with one
     *Confirm* button per rule. Any date can also be set by hand.
 - **Big libraries** — a scan that is interrupted (the app closed, the computer turned off) goes on where it stopped at
   the next launch, and a rescan reads only new and changed files; the same goes for recognition.
-- **A library like Apple Photos** — a grid by year, month or day, a year strip on the right to jump through time,
+- **A library like Apple Photos** — a grid by year, month or day (the undated files first, before the earliest year;
+  *No Date* is the first entry of the year strip), a year strip on the right to jump through time,
   a built-in viewer for photos and videos with zoom, a **map** of photos with GPS, and *Show in Library* from any
   search result.
 - **Duplicates and thumbnails** — exact copies, resized and recompressed versions; *Remove Duplicates* keeps the
@@ -394,6 +419,22 @@ open /Applications/PhotoOrganizer.app
 - **Несколько папок сразу** — откройте несколько папок (или перетащите их на окно) или добавьте ещё одну кнопкой с
   плюсом: они сканируются вместе, дубликаты ищутся между ними, а раскладка складывает всё в одну папку — первую или
   любую другую, выбранную в строке «Куда сложить».
+- **«Сделать как в образце…»** (меню «Файл» на Mac; меню папок под названием медиатеки в Windows) — две копии одного
+  архива на двух дисках приводятся к одному виду. Одна папка — образец, разложенный как надо, она не меняется совсем;
+  другая делается такой же. Файл один и тот же, если у него то же имя и тот же размер. На втором диске:
+  - файл, который в образце лежит в другой папке, **перекладывается** в папку образца;
+  - файл образца, которого нет, **копируется** туда же, в ту же папку;
+  - копия, от которой образец избавился (точная копия или худшая версия снимка, который в нём есть), уходит
+    **в Корзину** — только пока остаётся то, копией чего она была;
+  - остальные файлы, которые есть только на этом диске, остаются на месте.
+  Команда доступна, когда распознавание и поиск похожих копий прошли обе папки (лишние копии находятся по самим
+  снимкам). Окно сначала показывает, сколько файлов уже на месте, сколько переложить, скопировать, убрать в Корзину и
+  оставить; перенос и копирование отменяются ⌘Z / Ctrl+Z и записываются в журнал перемещений.
+- **Один кэш на Mac и Windows** — прочитанное при сканировании и найденное распознаванием находится снова по имени и
+  размеру файла, на любом диске и в любой системе. Mac-версия читает кэш Windows-версии (`recognition.bin`,
+  `scans\*.bin`) из своей папки или с диска медиатеки (`AppData/Roaming/Photo Organizer` в корне или в
+  `Users/<имя>`); Windows-версия читает кэш Mac (`analysis.plist`, `Scans/*.plist`) из своей папки или из
+  `Library/Application Support/Photo Organizer` на диске медиатеки. Даты съёмки и хеши файлов переносятся одинаково.
 - **Настоящая дата съёмки**, а не дата копирования:
   - EXIF у фото; метаданные QuickTime / MP4 у видео (с исправлением ошибок эпохи 1904 / 1970 у некоторых камер);
   - дата в имени файла (`IMG_20160714_…`, `20220909_145141.mp4`, `IMG-20160714-WA0001`, `Screenshot 2019-07-14…`);
@@ -404,12 +445,19 @@ open /Applications/PhotoOrganizer.app
     `Photos from 2016`) — год, который файлу даёт Google Фото, — или папки, названной годом (`2016`, `2016 год`, в том
     числе выше по вложенности: `2016/2016-04`), так что повторная раскладка оставляет файл в его году; файл попадает в
     папку этого года, но не в месяц.
+  - дата самого файла, когда больше ничего не известно и это дата снимка: у файлов, скачанных из iCloud, это дата,
+    которую снимку даёт «Фото». Кроме дней копирования (в такой день у файлов со своей датой она в основном другая,
+    или 200 и больше файлов без даты): там дата файла — лишь день копирования.
+  - Копии одного снимка без своей даты получают самую раннюю из того, что у них есть: старое фото, заново сохранённое
+    в iCloud в 2023 году, получает год своей копии из Google Фото (2010). Далёкие номера кадров (больше 20) — не серия:
+    тот же снимок, сохранённый заново под другим номером, всё равно находится как копия.
   - Остальным файлам без надёжной даты год **не придумывается**: они попадают в **«Без даты»**, а раздел **«Предполагаемые
     даты»** группирует их по правилам («из названия папки *2016*», «как у соседних файлов IMG_0541 и IMG_0543») с кнопкой
     *«Подтвердить»* для каждого правила. Любую дату можно задать вручную.
 - **Большие медиатеки** — прерванное сканирование (приложение закрыли, компьютер выключился) при следующем запуске
   продолжается с того же места, а повторное читает только новые и изменённые файлы; так же и с распознаванием.
-- **Медиатека как в «Фото»** — сетка по годам, месяцам или дням, полоса годов справа для быстрого перехода,
+- **Медиатека как в «Фото»** — сетка по годам, месяцам или дням (файлы без даты — первыми, до самого раннего года;
+  «Без даты» — первый пункт полосы годов), полоса годов справа для быстрого перехода,
   встроенный просмотр фото и видео с масштабированием, **карта** снимков с GPS и *«Показать в медиатеке»* из любой выборки.
 - **Дубликаты и миниатюры** — точные копии, уменьшенные и пережатые версии; *«Удалить дубликаты»* оставляет файл
   лучшего качества из каждого набора, остальные перемещает в Корзину. *«Дубликаты по папкам…»* показывает точные копии,

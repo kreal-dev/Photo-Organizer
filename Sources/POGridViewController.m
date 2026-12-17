@@ -654,9 +654,15 @@ static NSTextField *POCaptionLabel(NSFont *font, NSColor *color) {
 /// and a list that covers a single year needs no strip.
 - (void)rebuildYearBar {
     NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
-    NSMutableArray<NSNumber *> *years = [NSMutableArray array];
+    NSMutableArray<NSString *> *years = [NSMutableArray array];
     NSMutableArray<NSIndexPath *> *starts = [NSMutableArray array];
     NSInteger last = 0;
+    // The undated files, a section of their own before the earliest year: the strip's first entry.
+    NSArray<POPhotoItem *> *first = _sections.firstObject.items;
+    if (first.count && [first indexOfObjectPassingTest:^BOOL(POPhotoItem *item, NSUInteger i, BOOL *stop) { return !item.isUndated; }] == NSNotFound) {
+        [years addObject:POL(@"Без даты")];
+        [starts addObject:[NSIndexPath indexPathForItem:0 inSection:0]];
+    }
     for (NSUInteger section = 0; section < _sections.count; section++) {
         NSArray<POPhotoItem *> *items = _sections[section].items;
         for (NSUInteger index = 0; index < items.count; index++) {
@@ -664,7 +670,7 @@ static NSTextField *POCaptionLabel(NSFont *font, NSColor *color) {
             NSInteger year = [calendar component:NSCalendarUnitYear fromDate:items[index].date];
             if (year <= last) continue;
             last = year;
-            [years addObject:@(year)];
+            [years addObject:@(year).stringValue];
             [starts addObject:[NSIndexPath indexPathForItem:index inSection:section]];
         }
     }
@@ -678,12 +684,13 @@ static NSTextField *POCaptionLabel(NSFont *font, NSColor *color) {
         return;
     }
     for (NSUInteger i = 0; i < years.count; i++) {
-        NSButton *button = [NSButton buttonWithTitle:years[i].stringValue target:self action:@selector(jumpToYear:)];
+        NSButton *button = [NSButton buttonWithTitle:years[i] target:self action:@selector(jumpToYear:)];
         button.bordered = NO;
         button.tag = (NSInteger)i;
         button.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightRegular];
         button.contentTintColor = NSColor.secondaryLabelColor;
-        button.toolTip = [NSString stringWithFormat:POL(@"Перейти к %@ году"), years[i]];
+        BOOL undated = i == 0 && starts[0].section == 0 && _sections[0].items.firstObject.isUndated;
+        button.toolTip = undated ? POL(@"Перейти к файлам без даты") : [NSString stringWithFormat:POL(@"Перейти к %@ году"), years[i]];
         [button.heightAnchor constraintEqualToConstant:22].active = YES;
         [_yearStack addArrangedSubview:button];
     }

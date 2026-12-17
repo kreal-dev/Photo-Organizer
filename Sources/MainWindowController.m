@@ -27,6 +27,7 @@
 #import "POThumbnailCache.h"
 #import "POCompression.h"
 #import "POCompressController.h"
+#import "POMirror.h"
 
 static NSToolbarItemIdentifier const POToolbarOpen = @"open";
 static NSToolbarItemIdentifier const POToolbarAddFolder = @"addFolder";
@@ -39,6 +40,18 @@ static NSString *const POGroupingKey = @"gridGrouping";   // 0 years, 1 months, 
 static NSString *const POMediaKindKey = @"mediaKind";     // a POQuickFilter
 
 /// Raised by "Остановить" on the progress page; the copying looks at it before each file.
+/// A control's action as a block: kept alive by the control it is the target of (see -mirrorFolders:).
+@interface POBlockAction : NSObject
+@property (nonatomic, copy) void (^block)(void);
+- (void)run:(id)sender;
+@end
+
+@implementation POBlockAction
+- (void)run:(id)sender {
+    if (self.block) self.block();
+}
+@end
+
 @interface POStopFlag : NSObject
 @property (atomic) BOOL stopped;
 @end
@@ -131,6 +144,7 @@ static POMediaKind POMediaKindOfItem(POPhotoItem *item);
     NSArray<NSString *> *_searchTokens;   // words typed into the search field; empty when not searching
     POAnalyzer *_analyzer;
     POPlan *_copyGroupingPlan;             // don't start the same potentially large grouping twice at once
+    POPlan *_copySetsPlan;                 // the plan _copySets were found for: "Сделать как в образце" waits for them
     void (^_afterTrash)(void);            // what follows taking the duplicates to the Trash after organizing                // non-nil while files are being recognised in the background
     NSArray<POPerson *> *_people;         // groups of faces found in the folder
     NSArray<NSArray<POPhotoItem *> *> *_copySets;   // resized / recompressed copies of one picture, best first
@@ -324,6 +338,7 @@ static POMediaKind POMediaKindOfItem(POPhotoItem *item);
     if (action == @selector(revealRootInFinder:)) return _rootURL != nil;
     if (action == @selector(addFolder:)) return !_organizing && !_scanner;
     if (action == @selector(removeFolder:)) return _rootURLs.count > 1 && !_organizing && !_scanner;
+    if (action == @selector(mirrorFolders:)) return _rootURLs.count > 1 && _plan && !_organizing && !_scanner && !_compressStop;
     if (action == @selector(organize:)) return [self canOrganize];
     if (action == @selector(focusSearch:)) return _plan != nil;
     if (action == @selector(removeDuplicates:)) return _plan && !_scanner && !_organizing && (_plan.duplicateItems.count || _copySets.count || _plan.tinyItems.count);
@@ -416,6 +431,125 @@ static POMediaKind POMediaKindOfItem(POPhotoItem *item);
         [left removeObjectAtIndex:(NSUInteger)popup.indexOfSelectedItem];
         [self loadFolders:left keepDestination:YES];
     }];
+}
+
+/// "Сделать как в образце…": one folder of the library (the reference, sorted as it should be) stays as it is, and
+/// another is made the same: what it has elsewhere is moved to the reference's folders, what it lacks is copied there,
+/// and its copies of what the reference has — the ones the reference got rid of — go to the Trash. See POMirror.
+- (IBAction)mirrorFolders:(id)sender {
+    if (_rootURLs.count < 2 || !_plan || _organizing || _scanner || self.window.attachedSheet) return;
+    // The copies the reference got rid of are found by their pictures' fingerprints, which the recognition reads:
+    // before it has gone through the other drive, some of them would be left there.
+    if (_copySetsPlan != _plan || _analyzer) {
+        NSAlert *wait = [NSAlert new];
+        wait.messageText = POL(@"Сначала дождитесь поиска похожих копий");
+        wait.informativeText = POL(@"Чтобы знать, какие копии на диске лишние, приложение сравнивает снимки обеих папок. Когда в строке состояния закончатся распознавание и «Поиск похожих копий…», выберите команду снова.");
+        [wait beginSheetModalForWindow:self.window completionHandler:nil];
+        return;
+    }
+    NSAlert *alert = [NSAlert new];
+    alert.messageText = POL(@"Сделать как в образце");
+    NSPopUpButton *reference = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 360, 26) pullsDown:NO];
+    NSPopUpButton *target = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(0, 0, 360, 26) pullsDown:NO];
+    for (NSURL *url in _rootURLs) {
+        [reference addItemWithTitle:url.path.stringByAbbreviatingWithTildeInPath];
+        [target addItemWithTitle:url.path.stringByAbbreviatingWithTildeInPath];
+    }
+    [target selectItemAtIndex:1];
+    NSTextField *referenceLabel = [NSTextField labelWithString:POL(@"Образец (не меняется):")];
+    NSTextField *targetLabel = [NSTextField labelWithString:POL(@"Сделать таким же:")];
+    NSTextField *summary = [NSTextField wrappingLabelWithString:@""];
+    [summary.widthAnchor constraintEqualToConstant:360].active = YES;
+    NSStackView *accessory = [NSStackView stackViewWithViews:@[referenceLabel, reference, targetLabel, target, summary]];
+    accessory.orientation = NSUserInterfaceLayoutOrientationVertical;
+    accessory.alignment = NSLayoutAttributeLeading;
+    accessory.frame = NSMakeRect(0, 0, 360, 210);
+    alert.accessoryView = accessory;
+    [alert addButtonWithTitle:POL(@"Сделать")];
+    [alert addButtonWithTitle:POL(@"Отмена")];
+    NSArray<POPhotoItem *> *items = _plan.items;
+    NSArray<NSURL *> *roots = _rootURLs;
+    __block POMirror *mirror = nil;
+    void (^update)(void) = ^{
+        NSInteger r = reference.indexOfSelectedItem, t = target.indexOfSelectedItem;
+        if (r == t) {
+            mirror = nil;
+            summary.stringValue = POL(@"Выберите две разные папки.");
+            alert.buttons.firstObject.enabled = NO;
+            return;
+        }
+        mirror = [[POMirror alloc] initWithItems:items reference:roots[(NSUInteger)r] target:roots[(NSUInteger)t]];
+        NSString *name = roots[(NSUInteger)t].lastPathComponent;
+        summary.stringValue = [NSString stringWithFormat:
+            POL(@"В «%@»: уже на месте — %@; переложить в папки образца — %@; скопировать из образца — %@; в Корзину (копии того, что есть в образце) — %@; остаются как есть (есть только там) — %@. Образец не меняется. Отменить перенос и копирование — ⌘Z."),
+            name, PONumber(mirror.inPlace), PONumber(mirror.moves.count), PONumber(mirror.copies.count),
+            PONumber(mirror.trash.count), PONumber(mirror.kept.count)];
+        alert.buttons.firstObject.enabled = mirror.moves.count + mirror.copies.count + mirror.trash.count > 0;
+    };
+    POBlockAction *changed = [POBlockAction new];
+    changed.block = update;
+    for (NSPopUpButton *popup in @[reference, target]) {
+        popup.target = changed;
+        popup.action = @selector(run:);
+    }
+    update();
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        (void)changed;   // the popups' target lives as long as the sheet
+        if (response == NSAlertFirstButtonReturn && mirror) [self applyMirror:mirror];
+    }];
+}
+
+- (void)applyMirror:(POMirror *)mirror {
+    if (!_plan || _scanner || _organizing) return;
+    NSArray<POPhotoItem *> *trash = mirror.trash;
+    POStopFlag *stop = [POStopFlag new];
+    _copyStop = stop;
+    [self beginMovingFiles];
+    [_content showProgressWithText:POL(@"Делаю как в образце…") fraction:0 cancelTitle:POL(@"Остановить")];
+    [self updateUI];
+    NSURL *target = mirror.target;
+    NSString *actionName = [NSString stringWithFormat:POL(@"«как в образце» для «%@»"), target.lastPathComponent];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        // The copies the reference got rid of go first: their names are then free for the files put in their place.
+        NSMutableArray<NSString *> *errors = [NSMutableArray array];
+        NSUInteger trashed = 0;
+        for (POPhotoItem *item in trash) {
+            NSError *error = nil;
+            if ([NSFileManager.defaultManager trashItemAtURL:item.url resultingItemURL:NULL error:&error]) trashed++;
+            else [errors addObject:[NSString stringWithFormat:@"%@: %@", item.relativePath, error.localizedDescription]];
+        }
+        NSUInteger total = mirror.moves.count + mirror.copies.count;
+        void (^progress)(NSUInteger, NSUInteger, NSUInteger) = ^(NSUInteger before, NSUInteger done, NSUInteger part) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                NSString *text = [NSString stringWithFormat:POL(@"Делаю как в образце: %@ из %@"), PONumber(before + done), PONumber(total)];
+                [self->_content showProgressWithText:text fraction:total ? (double)(before + done) / total : 1 cancelTitle:POL(@"Остановить")];
+            });
+        };
+        POOrganizeResult *moved = [POOrganizer moveItems:mirror.moves rootURL:target progress:^(NSUInteger done, NSUInteger part) {
+            progress(0, done, part);
+        } folder:^NSString *(POPhotoItem *item) { return [mirror folderForItem:item]; }];
+        NSUInteger movedCount = mirror.moves.count;
+        NSString *(^existing)(NSString *) = [POOrganizer existingYearFoldersIn:target];
+        POOrganizeResult *copied = [POOrganizer copyItems:mirror.copies rootURL:target skipSameContent:NO progress:^(NSUInteger done, NSUInteger part) {
+            progress(movedCount, done, part);
+        } cancelled:^BOOL { return stop.stopped; } folder:^NSString *(POPhotoItem *item) { return existing([mirror folderForItem:item]); }];
+        [errors addObjectsFromArray:moved.errors];
+        [errors addObjectsFromArray:copied.errors];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            self->_organizing = NO;
+            self->_copyStop = nil;
+            for (POOrganizeResult *result in @[moved, copied]) {
+                if (!result.records.count) continue;
+                [self registerUndoOf:result actionName:actionName];
+                [POOrganizer writeJournalForResult:result rootURL:target];
+            }
+            self->_lastMessage = [NSString stringWithFormat:POL(@"Готово: в «%@» переложено %@, скопировано %@, в Корзину %@.%@"),
+                                  target.lastPathComponent, PONumber(moved.records.count), PONumber(copied.records.count), PONumber(trashed),
+                                  copied.stopped ? POL(@" Копирование остановлено.") : @""];
+            [self showErrors:errors title:POL(@"Не всё удалось сделать")];
+            [self startScan];
+        });
+    });
 }
 
 - (void)loadFolder:(NSURL *)url {
@@ -702,7 +836,7 @@ static NSArray<POGridSection *> *POSectionsBySize(NSArray<POPhotoItem *> *items)
 
 /// Splits date-ordered files into sections by year, month or day ("май 2019 г."). A file whose date is known
 /// less precisely than that goes into a section of its own ("2019") instead of a made-up month or day, and
-/// undated files close the list.
+/// undated files open the list, before the earliest year.
 static NSArray<POGridSection *> *POSectionsByDate(NSArray<POPhotoItem *> *items, NSInteger grouping) {
     if (grouping == 3) return POSectionsBySize(items);
     static NSDateFormatter *yearFormat, *monthFormat, *dayFormat;
@@ -747,9 +881,10 @@ static NSArray<POGridSection *> *POSectionsByDate(NSArray<POPhotoItem *> *items,
         [current addObject:item];
     }
     flush();
+    // Before the earliest year: the last year scrolled to its end shows its last photos, not the undated ones.
     if (undated.count) {
-        [sections addObject:[POGridSection sectionWithTitle:POL(@"Без даты") detail:POFilesDetail(undated.count)
-                                                 symbolName:@"calendar.badge.exclamationmark" items:undated]];
+        [sections insertObject:[POGridSection sectionWithTitle:POL(@"Без даты") detail:POFilesDetail(undated.count)
+                                                    symbolName:@"calendar.badge.exclamationmark" items:undated] atIndex:0];
     }
     return sections;
 }
@@ -1485,6 +1620,7 @@ static NSString *const POObjectFiltersKey = @"objectFilters";
             if (self->_plan != plan) return;
             if ([self->_content.analysisStatus isEqualToString:searching]) [self->_content setAnalysisStatus:status];
             self->_copySets = sets;
+            self->_copySetsPlan = plan;
             if (dated) [plan sortItemsByDate];   // on the main queue: the grid reads plan.items
             // Thumbnails and look-alike copies have their own folders in the plan.
             [plan rebuild];
@@ -1999,6 +2135,15 @@ static BOOL POIsStillThere(POPhotoItem *item) {
     if (!_plan) return;
     [_plan removeItems:removed];
     [_plan itemsMovedFrom:[moves valueForKey:@"from"] to:[moves valueForKey:@"to"]];
+    // The scan cache follows the files, so that the next opening of the library shows them at their new places at once
+    // instead of the old ones ("Без даты" for a moment after the undated files were organized into their years).
+    if (moves.count) {
+        static dispatch_queue_t queue;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{ queue = dispatch_queue_create("scan-cache-moves", DISPATCH_QUEUE_SERIAL); });
+        NSArray<NSURL *> *roots = _rootURLs;
+        dispatch_async(queue, ^{ [POScanner rememberMoves:moves inRoots:roots]; });
+    }
     // Thumbnails are kept by path: another file may come to stand where one was.
     [POThumbnailCache.sharedCache forgetURLs:[[removed valueForKey:@"url"] arrayByAddingObjectsFromArray:[moves valueForKey:@"from"]]];
     if (removed.count) {

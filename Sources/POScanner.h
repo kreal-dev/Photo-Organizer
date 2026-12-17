@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import "POPhotoItem.h"
+@class POMoveRecord;
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -50,6 +51,11 @@ typedef void (^POScanProgress)(POScanPhase phase, NSUInteger done, NSUInteger to
                completion:(void (^)(NSArray<POPhotoItem *> *_Nullable items))completion;
 
 - (void)cancel;
+
+/// Files moved within the library's folders (organizing, "Сделать как в образце", undoing them): the scan caches of
+/// those folders keep what was read from them under their new places, so the next quick preview shows them there.
+/// Blocking.
++ (void)rememberMoves:(NSArray<POMoveRecord *> *)moves inRoots:(NSArray<NSURL *> *)roots;
 
 @end
 

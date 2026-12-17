@@ -36,7 +36,7 @@ if [ "$TEST" = 1 ]; then
   echo "Running the core tests..."
   # The non-UI core only: it needs no window server.
   CORE=()
-  for part in POPhotoItem POScanner POPlan POOrganizer POStrings POSimilarCopies POVKAlbum POManualDates \
+  for part in POPhotoItem POScanner POPlan POOrganizer POMirror POStrings POSimilarCopies POVKAlbum POManualDates \
               PODateSuggestions POPictureText POScreenshots POMediaTypes POVKBrowserCookies; do
     CORE+=("$ROOT/Sources/$part.m")
   done

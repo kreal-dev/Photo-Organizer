@@ -470,7 +470,12 @@ static NSMutableDictionary<NSNumber *, NSMutableArray<NSURL *> *> *POFilesBySize
     for (POMoveRecord *record in result.records) {
         [text appendFormat:@"%@\t← %@\n", record.to.path, record.from.path];
     }
-    NSURL *file = [directory URLByAppendingPathComponent:[[formatter stringFromDate:NSDate.date] stringByAppendingPathExtension:@"txt"]];
+    // Two runs in one second (moving, then copying, for "Сделать как в образце") each keep a file: "… (2).txt".
+    NSString *stamp = [formatter stringFromDate:NSDate.date];
+    NSURL *file = [directory URLByAppendingPathComponent:[stamp stringByAppendingPathExtension:@"txt"]];
+    for (NSUInteger n = 2; [NSFileManager.defaultManager fileExistsAtPath:file.path]; n++) {
+        file = [directory URLByAppendingPathComponent:[[NSString stringWithFormat:@"%@ (%lu)", stamp, (unsigned long)n] stringByAppendingPathExtension:@"txt"]];
+    }
     return [text writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:NULL] ? file : nil;
 }
 

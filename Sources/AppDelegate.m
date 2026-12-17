@@ -191,6 +191,7 @@ static NSMenu *POSubmenu(NSMenu *mainMenu, NSString *title) {
     POItem(fileMenu, POL(@"Открыть недавние"), NULL, @"").submenu = recentMenu;
     POItem(fileMenu, POL(@"Добавить папку…"), @selector(addFolder:), @"O");
     POItem(fileMenu, POL(@"Убрать папку из разбора…"), @selector(removeFolder:), @"");
+    POItem(fileMenu, POL(@"Сделать как в образце…"), @selector(mirrorFolders:), @"");
     POItem(fileMenu, POL(@"Пересканировать"), @selector(rescan:), @"r");
     POItem(fileMenu, POL(@"Показать папку в Finder"), @selector(revealRootInFinder:), @"R");
     [fileMenu addItem:NSMenuItem.separatorItem];

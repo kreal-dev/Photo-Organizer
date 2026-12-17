@@ -88,7 +88,9 @@ public static partial class SimilarCopies
         // A burst takes several frames in one second, alike but for closed eyes or a turned head — fewer pixels than
         // any comparison can tell from compression: the camera's numbers (IMG_1218, IMG_1219) or the fractions of the
         // second it wrote (.365, .609) tell them apart. Copies of one shot keep both.
-        if (CameraNumber(a) is { } numberA && CameraNumber(b) is { } numberB && numberA != numberB) return false;
+        // Numbers far apart are no burst: the same picture saved again got another number (an old photo saved into
+        // iCloud in 2023 is IMG_5597, its copy from Google Photos IMG_1528) — the pixels decide. As on the Mac.
+        if (CameraNumber(a) is { } numberA && CameraNumber(b) is { } numberB && numberA != numberB && BurstNumbers(numberA, numberB)) return false;
         if (a.DateSource == DateSource.Exif && b.DateSource == DateSource.Exif
             && SubSeconds(a.Path) is { } subA && SubSeconds(b.Path) is { } subB && subA != subB) return false;
         return true;
@@ -102,6 +104,14 @@ public static partial class SimilarCopies
     private static partial System.Text.RegularExpressions.Regex CopySuffix();
 
     /// <summary>The number a camera gave the shot ("IMG_1218(3).JPG" → "IMG1218"); null for names it did not give.</summary>
+    /// <summary>Two camera numbers close enough to be frames of one burst: the same prefix, at most 20 apart.</summary>
+    static bool BurstNumbers(string a, string b)
+    {
+        int da = a.IndexOfAny("0123456789".ToCharArray()), db = b.IndexOfAny("0123456789".ToCharArray());
+        if (da < 0 || db < 0 || a[..da] != b[..db]) return true;
+        return !long.TryParse(a[da..], out long x) || !long.TryParse(b[db..], out long y) || Math.Abs(x - y) <= 20;
+    }
+
     static string? CameraNumber(PhotoItem item)
     {
         var match = CameraName().Match(Path.GetFileNameWithoutExtension(item.Name));
@@ -214,7 +224,11 @@ public static partial class SimilarCopies
         foreach (var set in sets)
         {
             var members = set.SelectMany(item => new[] { item }.Concat(item.Duplicates ?? [])).ToList();   // exact twins too
-            if (TrustedDate(members) is not { } source) continue;
+            if (TrustedDate(members) is not { } source)
+            {
+                shared += ShareWeakDates(members);
+                continue;
+            }
             foreach (var copy in members)
             {
                 if (copy == source || copy.DateSource == DateSource.Manual) continue;
@@ -225,6 +239,28 @@ public static partial class SimilarCopies
                 copy.DateSource = DateSource.Copy;
                 shared++;
             }
+        }
+        return shared;
+    }
+
+    /// <summary>
+    /// No copy has a date of its own: the earliest of what they have — the year of the folder one is in (a Google Photos
+    /// one: the year Google gives it), the file's date, the numbered shots around it — goes to every other whose date is
+    /// later and of another year: a picture is older than any copy of it. Old photos saved again into iCloud in 2023
+    /// have 2023 as the file's date, while their copies from Google Photos are in 2010, 2011, 2014. As on the Mac.
+    /// </summary>
+    static int ShareWeakDates(List<PhotoItem> members)
+    {
+        var source = members.Where(i => !i.Undated && i.DateSource != DateSource.Copy).OrderBy(i => i.Date).FirstOrDefault();
+        if (source == null) return 0;
+        int shared = 0;
+        foreach (var copy in members)
+        {
+            if (copy == source || copy.DateSource == DateSource.Manual) continue;
+            if (!copy.Undated && copy.Date.Year == source.Date.Year) continue;
+            copy.Date = source.Date;
+            copy.DateSource = source.DateSource is DateSource.TakeoutFolder or DateSource.NeighborsMonth ? source.DateSource : DateSource.Copy;
+            shared++;
         }
         return shared;
     }

@@ -1,4 +1,5 @@
 #import "POScanner.h"
+#import "POOrganizer.h"
 #import "POManualDates.h"
 #import "POMediaTypes.h"
 #import <ImageIO/ImageIO.h>
@@ -138,6 +139,11 @@ static void POReadVideoMetadata(POPhotoItem *item) {
 /// Call right after the embedded metadata was read, before the file and name dates are applied.
 - (void)rememberMetadataOfItem:(POPhotoItem *)item;
 - (void)rememberHash:(NSString *)hash ofItem:(POPhotoItem *)item;
+/// After a whole scan: the records of files no longer in the folder go (moved by organizing, deleted). Their name and
+/// size found the moved files again during the scan; kept, they would show the old places in the next quick preview.
+- (void)keepOnlyPaths:(NSSet<NSString *> *)paths;
+/// Files moved within the folder (organizing, "Сделать как в образце"): their records go to the new places.
+- (void)moveRecordFrom:(NSString *)from to:(NSString *)to;
 - (void)save;
 @end
 
@@ -401,6 +407,11 @@ static NSString *PONameSizeKey(NSString *path, unsigned long long size) {
                 item.pixelHeight = pixels[1].integerValue;
             }
             item.duration = [record[@"duration"] doubleValue];
+            // The file's date, as the scan will read it: the rules for the files without one of their own need it.
+            double seconds = 0;
+            const char *dash = strchr(stamp.UTF8String, '-');
+            if (dash) seconds = atof(dash + 1);
+            if (seconds > 0) item.fileDate = item.date = [NSDate dateWithTimeIntervalSince1970:seconds];
             NSDate *date = record[@"date"];
             if ([date isKindOfClass:NSDate.class]) {
                 item.date = date;
@@ -427,7 +438,7 @@ static NSString *PONameSizeKey(NSString *path, unsigned long long size) {
 - (NSString *)hashOfItem:(POPhotoItem *)item {
     @synchronized (self) {
         NSString *hash = [self currentRecordOf:item stamp:NULL][@"hash"];
-        return [hash isKindOfClass:NSString.class] ? hash : nil;
+        return [hash isKindOfClass:NSString.class] ? hash.lowercaseString : nil;   // Windows' are in capitals
     }
 }
 
@@ -483,6 +494,29 @@ static NSString *PONameSizeKey(NSString *path, unsigned long long size) {
 - (void)didChange {
     _unsaved++;
     if (_unsaved >= 200 && CFAbsoluteTimeGetCurrent() - _lastSave > 5) [self save];
+}
+
+- (void)keepOnlyPaths:(NSSet<NSString *> *)paths {
+    @synchronized (self) {
+        NSMutableArray<NSString *> *gone = [NSMutableArray array];
+        for (NSString *path in _records) if (![paths containsObject:path]) [gone addObject:path];
+        if (!gone.count) return;
+        [_records removeObjectsForKeys:gone];
+        _recordsByNameAndSize = [NSMutableDictionary dictionary];
+        for (NSString *key in _records) [self indexRecordAtPath:key];
+        _unsaved++;
+    }
+}
+
+- (void)moveRecordFrom:(NSString *)from to:(NSString *)to {
+    @synchronized (self) {
+        NSMutableDictionary *record = _records[from];
+        if (!record || [from isEqualToString:to]) return;
+        [_records removeObjectForKey:from];
+        _records[to] = record;
+        [self indexRecordAtPath:to];
+        _unsaved++;
+    }
 }
 
 - (void)save {
@@ -755,6 +789,44 @@ static void PODateFromTakeoutFolders(NSArray<POPhotoItem *> *items) {
     }
 }
 
+/// The file's own date for a file nothing else dates, where it is the shot's: iCloud downloads keep the date Photos
+/// gives the picture (88 000 of 109 000 dated files of a library were within a day of it). Not on a day files were
+/// copied: a day on which most of the files with a date of their own have another, or on which 200 or
+/// more files have none and none has one — the file's date is the day of the copy there. The year of the folder a file
+/// is in gives way to it only when it is of that year. As on Windows.
+static void PODateFromFileTimes(NSArray<POPhotoItem *> *items) {
+    NSCalendar *calendar = [[NSCalendar alloc] initWithCalendarIdentifier:NSCalendarIdentifierGregorian];
+    NSString *(^dayOf)(NSDate *) = ^NSString *(NSDate *date) {
+        NSDateComponents *c = [calendar components:NSCalendarUnitYear | NSCalendarUnitMonth | NSCalendarUnitDay fromDate:date];
+        return [NSString stringWithFormat:@"%ld-%ld-%ld", (long)c.year, (long)c.month, (long)c.day];
+    };
+    NSCountedSet<NSString *> *dated = [NSCountedSet set], *agreeing = [NSCountedSet set], *undated = [NSCountedSet set];
+    for (POPhotoItem *item in items) {
+        NSDate *fileDate = item.fileDate;
+        if (!fileDate) continue;
+        NSString *day = dayOf(fileDate);
+        if (item.dateSource == PODateSourceEXIF || item.dateSource == PODateSourceName || item.dateSource == PODateSourceTakeout) {
+            [dated addObject:day];
+            if (fabs([item.date timeIntervalSinceDate:fileDate]) <= 1.5 * 86400) [agreeing addObject:day];
+        } else if (item.isUndated || item.dateSource == PODateSourceTakeoutFolder || item.dateSource == PODateSourceFileTime) {
+            [undated addObject:day];
+        }
+    }
+    for (POPhotoItem *item in items) {
+        NSDate *fileDate = item.fileDate;
+        if (!fileDate || fileDate.timeIntervalSince1970 < 631152000 /* 1990 */ || fileDate.timeIntervalSinceNow > 86400) continue;
+        BOOL folderYear = item.dateSource == PODateSourceTakeoutFolder &&
+            [calendar component:NSCalendarUnitYear fromDate:fileDate] == [calendar component:NSCalendarUnitYear fromDate:item.date];
+        if (!item.isUndated && !folderYear) continue;
+        NSString *day = dayOf(fileDate);
+        NSUInteger withDate = [dated countForObject:day];
+        if (withDate >= 1 && [agreeing countForObject:day] * 2 < withDate) continue;
+        if (withDate == 0 && [undated countForObject:day] >= 200) continue;
+        item.date = fileDate;
+        item.dateSource = PODateSourceFileTime;
+    }
+}
+
 static void PODateFromTakeoutSidecars(NSArray<POPhotoItem *> *items, NSArray<NSURL *> *sidecars) {
     if (!sidecars.count) return;
     NSRegularExpression *copyNumber = [NSRegularExpression regularExpressionWithPattern:@"\\((\\d+)\\)\\.json$" options:NSRegularExpressionCaseInsensitive error:NULL];
@@ -820,6 +892,19 @@ static void PODateFromTakeoutSidecars(NSArray<POPhotoItem *> *items, NSArray<NSU
     void (^_enumerated)(NSArray<POPhotoItem *> *items);
     NSDictionary<NSString *, POScanCache *> *_scanCaches;
     BOOL _didPublishCachedPreview;
+}
+
++ (void)rememberMoves:(NSArray<POMoveRecord *> *)moves inRoots:(NSArray<NSURL *> *)roots {
+    for (NSURL *root in roots) {
+        NSString *prefix = [root.path stringByAppendingString:@"/"];
+        POScanCache *cache = nil;
+        for (POMoveRecord *move in moves) {
+            if (![move.from.path hasPrefix:prefix] || ![move.to.path hasPrefix:prefix]) continue;
+            cache = cache ?: [[POScanCache alloc] initWithRootURL:root];
+            [cache moveRecordFrom:[move.from.path substringFromIndex:prefix.length] to:[move.to.path substringFromIndex:prefix.length]];
+        }
+        [cache save];
+    }
 }
 
 + (NSArray<NSURL *> *)normalizedRootURLs:(NSArray<NSURL *> *)urls {
@@ -894,6 +979,15 @@ static void PODateFromTakeoutSidecars(NSArray<POPhotoItem *> *items, NSArray<NSU
         for (NSURL *root in self.rootURLs) [cached addObjectsFromArray:[caches[root.path] cachedItemsForRoot:root]];
         if (cached.count >= 200) {
             _didPublishCachedPreview = YES;
+            // The same rules as the scan's, so that the files dated by their folder, their neighbours or their own
+            // date are not shown under "Без даты" for the moment the scan takes.
+            PODateFromNeighbors(cached);
+            PODateFromTakeoutFolders(cached);
+            PODateFromFileTimes(cached);
+            [POManualDates applyToItems:cached];
+            [cached sortUsingComparator:^NSComparisonResult(POPhotoItem *a, POPhotoItem *b) {
+                return [a.date compare:b.date] ?: [a.relativePath localizedStandardCompare:b.relativePath];
+            }];
             enumerated(cached);
         }
     }
@@ -907,6 +1001,7 @@ static void PODateFromTakeoutSidecars(NSArray<POPhotoItem *> *items, NSArray<NSU
     PODateFromTakeoutSidecars(items, _sidecars);
     PODateFromNeighbors(items);
     PODateFromTakeoutFolders(items);
+    PODateFromFileTimes(items);
     [POManualDates applyToItems:items];
     if (enumerated) {
         // Keep the preview in the same chronological order as the completed library.
@@ -928,15 +1023,31 @@ static void PODateFromTakeoutSidecars(NSArray<POPhotoItem *> *items, NSArray<NSU
     if (atomic_load(&_cancelled)) return nil;
 
     if (uncached.count) {
+        // The file's date given before the files were read is taken back: what was read, and the rules below, come first.
+        for (POPhotoItem *item in items) {
+            if (item.dateSource != PODateSourceFileTime) continue;
+            item.date = item.fileDate;
+            item.dateSource = PODateSourceFile;
+        }
         PODateFromTakeoutSidecars(items, _sidecars);
         PODateFromNeighbors(items);
         PODateFromTakeoutFolders(items);
+        PODateFromFileTimes(items);
         [POManualDates applyToItems:items];
     }
 
     [self findDuplicatesIn:items caches:caches progress:progress];
-    for (POScanCache *cache in caches.allValues) [cache save];
     if (atomic_load(&_cancelled)) return nil;
+    // The whole folder was walked: what is not in it any more is forgotten (see -keepOnlyPaths:).
+    NSMutableDictionary<NSString *, NSMutableSet<NSString *> *> *present = [NSMutableDictionary dictionary];
+    for (POPhotoItem *item in items) {
+        NSString *root = item.rootURL.path;
+        if (!root) continue;
+        if (!present[root]) present[root] = [NSMutableSet set];
+        [present[root] addObject:item.relativePath];
+    }
+    for (NSString *root in caches) [caches[root] keepOnlyPaths:present[root] ?: [NSSet set]];
+    for (POScanCache *cache in caches.allValues) [cache save];
 
     [items sortUsingComparator:^NSComparisonResult(POPhotoItem *a, POPhotoItem *b) {
         return [a.date compare:b.date] ?: [a.relativePath localizedStandardCompare:b.relativePath];
@@ -1031,9 +1142,33 @@ static void PODateFromTakeoutSidecars(NSArray<POPhotoItem *> *items, NSArray<NSU
         if (!bucket) bySize[key] = bucket = [NSMutableArray array];
         [bucket addObject:item];
     }
+    // One name and one size are one file: such files are copies of each other without reading them (two copies of an
+    // archive, each 100 000 files, are not read whole from a hard drive for hours). Only files of one size under
+    // different names are compared by their contents — one file of each name and size, whose hash stands for all of
+    // them. As on Windows.
     NSMutableArray<POPhotoItem *> *candidates = [NSMutableArray array];
+    NSMutableArray<NSMutableArray<POPhotoItem *> *> *sameNames = [NSMutableArray array];   // linked without reading
+    NSMapTable<POPhotoItem *, NSArray<POPhotoItem *> *> *namesakes = [NSMapTable strongToStrongObjectsMapTable];
     for (NSArray<POPhotoItem *> *bucket in bySize.allValues) {
-        if (bucket.count > 1) [candidates addObjectsFromArray:bucket];
+        if (bucket.count < 2) continue;
+        NSMutableDictionary<NSString *, NSMutableArray<POPhotoItem *> *> *byName = [NSMutableDictionary dictionary];
+        for (POPhotoItem *item in bucket) {
+            NSString *name = item.url.lastPathComponent.precomposedStringWithCanonicalMapping.lowercaseString;
+            if (!byName[name]) byName[name] = [NSMutableArray array];
+            [byName[name] addObject:item];
+        }
+        if (byName.count == 1) {
+            [sameNames addObject:byName.allValues.firstObject];
+            continue;
+        }
+        for (NSArray<POPhotoItem *> *group in byName.allValues) {
+            POPhotoItem *representative = group.firstObject;
+            for (POPhotoItem *item in group) {
+                if ([caches[item.rootURL.path] hashOfItem:item]) { representative = item; break; }
+            }
+            [candidates addObject:representative];
+            [namesakes setObject:group forKey:representative];
+        }
     }
 
     [self forEach:candidates phase:POScanPhaseDuplicates progress:progress work:^(POPhotoItem *item) {
@@ -1045,15 +1180,28 @@ static void PODateFromTakeoutSidecars(NSArray<POPhotoItem *> *items, NSArray<NSU
     }];
     if (atomic_load(&_cancelled)) return;
 
+    NSMutableArray<NSMutableArray<POPhotoItem *> *> *sets = [sameNames mutableCopy];
     NSMutableDictionary<NSString *, NSMutableArray<POPhotoItem *> *> *byHash = [NSMutableDictionary dictionary];
-    for (POPhotoItem *item in candidates) {
-        if (!item.contentHash) continue;
-        NSString *key = [NSString stringWithFormat:@"%llu-%@", item.fileSize, item.contentHash];
+    for (POPhotoItem *representative in candidates) {
+        if (!representative.contentHash) continue;
+        NSString *key = [NSString stringWithFormat:@"%llu-%@", representative.fileSize, representative.contentHash];
         NSMutableArray *bucket = byHash[key];
-        if (!bucket) byHash[key] = bucket = [NSMutableArray array];
-        [bucket addObject:item];
+        if (!bucket) {
+            byHash[key] = bucket = [NSMutableArray array];
+            [sets addObject:bucket];
+        }
+        for (POPhotoItem *item in [namesakes objectForKey:representative]) {
+            if (item != representative && !item.contentHash) item.contentHash = representative.contentHash;
+            [bucket addObject:item];
+        }
     }
-    for (NSMutableArray<POPhotoItem *> *bucket in byHash.allValues) {
+    for (NSMutableArray<POPhotoItem *> *bucket in sameNames) {
+        // Linked by name and size: what one of them was hashed to before goes for the others.
+        NSString *known = nil;
+        for (POPhotoItem *item in bucket) if ((known = item.contentHash ?: [caches[item.rootURL.path] hashOfItem:item])) break;
+        if (known) for (POPhotoItem *item in bucket) if (!item.contentHash) item.contentHash = known;
+    }
+    for (NSMutableArray<POPhotoItem *> *bucket in sets) {
         if (bucket.count < 2) continue;
         [bucket sortUsingComparator:^NSComparisonResult(POPhotoItem *a, POPhotoItem *b) {
             return [self compareAsOriginal:a with:b];

@@ -86,6 +86,7 @@ public sealed class RecognitionStore
         // Written anew only to drop results replaced since, or to start one: never when part of it could not be read —
         // results this reader cannot make out (as it once could not read negative keys) must stay for a better one.
         if (!damaged && (records > _entries.Count * 2 + 100 || !File.Exists(_path) || (records == 0 && length < 1 << 20))) Rewrite();
+        LoadNames();
     }
 
     /// <summary>
@@ -243,11 +244,94 @@ public sealed class RecognitionStore
 
     public Entry? Get(string key)
     {
+        lock (_lock) return Find(key);
+    }
+
+    Entry? Find(string key)
+    {
+        if (!_entries.TryGetValue(key, out var entry) && Stable(key) is { } stable) _byStable.TryGetValue(stable, out entry);
+        return WithCopies(key, entry);
+    }
+
+    /// <summary>
+    /// What was found in this file, by its key, else by its name and size — the same file wherever it is and whichever
+    /// system looked at it: under another key (another disk, a copy whose time of the last change moved), or by the Mac
+    /// app (see PrepareMac). What the Mac found completes what this app did.
+    /// </summary>
+    public Entry? Get(string key, string name, long size)
+    {
+        string id = MacCache.NameKey(name, size);
         lock (_lock)
         {
-            if (!_entries.TryGetValue(key, out var entry) && Stable(key) is { } stable) _byStable.TryGetValue(stable, out entry);
-            return WithCopies(key, entry);
+            var entry = Find(key);
+            if (entry != null && _entries.ContainsKey(key)) Name(id, key);
+            else if (entry == null && _keyByName.TryGetValue(id, out string? other) && other != key) entry = Find(other);
+            if (_mac.TryGetValue(id, out var mac)) entry = entry == null ? mac : Merged(entry, mac);
+            return entry;
         }
+    }
+
+    /// <summary>Remembers this file's results under its key and its name and size.</summary>
+    public void Put(string key, Entry entry, string name, long size)
+    {
+        Put(key, entry);
+        lock (_lock) Name(MacCache.NameKey(name, size), key);
+    }
+
+    /// <summary>
+    /// recognition-names.bin: the key of each file's results by its name and size, appended to as files are seen. Its
+    /// records: the name and size (MacCache.NameKey), then the key.
+    /// </summary>
+    readonly Dictionary<string, string> _keyByName = [];
+    readonly Dictionary<string, Entry> _mac = [];
+    readonly HashSet<string> _macRoots = new(StringComparer.OrdinalIgnoreCase);
+    BinaryWriter? _names;
+
+    string NamesPath => _path[..^"recognition.bin".Length] + "recognition-names.bin";
+
+    void LoadNames()
+    {
+        try
+        {
+            using var reader = new BinaryReader(File.OpenRead(NamesPath));
+            while (reader.BaseStream.Position < reader.BaseStream.Length)
+            {
+                string id = reader.ReadString(), key = reader.ReadString();
+                _keyByName[id] = key;
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or EndOfStreamException or FormatException)
+        {
+            // Missing, or cut short when the app closed: what was read stands.
+        }
+    }
+
+    /// <summary>Called with the lock held.</summary>
+    void Name(string id, string key)
+    {
+        if (_keyByName.TryGetValue(id, out string? known) && known == key) return;
+        _keyByName[id] = key;
+        try
+        {
+            _names ??= new BinaryWriter(new FileStream(NamesPath, FileMode.Append, FileAccess.Write, FileShare.Read));
+            _names.Write(id);
+            _names.Write(key);
+            _names.Flush();
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    /// <summary>Reads what the Mac app recognised (MacCache.Recognition) for a library, once a launch.</summary>
+    public void PrepareMac(string root)
+    {
+        lock (_lock)
+            if (!_macRoots.Add(root)) return;
+        var found = MacCache.Recognition(root);
+        lock (_lock)
+            foreach (var (id, entry) in found)
+                _mac[id] = _mac.TryGetValue(id, out var other) ? Merged(other, entry) : entry;
     }
 
     void Add(string key, Entry entry)
@@ -422,6 +506,19 @@ public sealed class RecognitionStore
             _appender?.Dispose();
             _appender = null;
             _entries.Clear();
+            _byStable.Clear();
+            _byFile.Clear();
+            _keyByName.Clear();
+            _mac.Clear();
+            _names?.Dispose();
+            _names = null;
+            try
+            {
+                File.Delete(NamesPath);
+            }
+            catch (IOException)
+            {
+            }
             Rewrite();
         }
     }
@@ -509,6 +606,12 @@ public sealed class Analyzer(IReadOnlyList<PhotoItem> items, bool withFaces)
             Error = e.Message;
             return;
         }
+        // What the Mac app recognised in these files, found by their names and sizes.
+        foreach (string root in items.Select(i => i.Root).Where(r => r.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            if (token.IsCancellationRequested) return;
+            store.PrepareMac(root);
+        }
         var wanted = new Wanted(
             AnalyzesObjects && Recognizer.Model.Ready ? Load(() => Recognizer.Shared, L("Модель распознавания объектов не запустилась")) : null,
             NudityClassifier.Enabled && NudityClassifier.Selected.Model.Ready ? Load(() => NudityClassifier.Shared, L("Модель распознавания наготы не запустилась")) : null,
@@ -526,7 +629,7 @@ public sealed class Analyzer(IReadOnlyList<PhotoItem> items, bool withFaces)
             if (++done % 500 == 0) progress?.Invoke(done - todo.Count, total);
             if (item.CloudOnly || AppData.FileKey(item.Path, modified: true) is not { } key) continue;   // reading a cloud file would download it
             item.RecognitionKey = key;
-            var entry = store.Get(key);
+            var entry = store.Get(key, MacCache.FileName(item.Path), item.FileSize);
             if (entry != null) Apply(item, entry, wanted);
             if (entry == null || !Complete(item, entry, wanted)) todo.Add((item, key, entry));
         }
@@ -581,7 +684,7 @@ public sealed class Analyzer(IReadOnlyList<PhotoItem> items, bool withFaces)
                 return;
             }
             var completed = old with { Text = read };
-            store.Put(key, completed);
+            store.Put(key, completed, MacCache.FileName(item.Path), item.FileSize);
             Apply(item, completed, wanted);
             finished();
             return;
@@ -669,7 +772,7 @@ public sealed class Analyzer(IReadOnlyList<PhotoItem> items, bool withFaces)
         finally
         {
             var entry = new RecognitionStore.Entry(hash, faces, boxes, people, labels, objects, nudity, text);
-            store.Put(key, entry);
+            store.Put(key, entry, MacCache.FileName(item.Path), item.FileSize);
             Apply(item, entry, wanted);
             finished();
         }

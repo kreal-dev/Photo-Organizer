@@ -223,8 +223,52 @@ static NSString *POAnalysisNameSizeKey(NSString *name, unsigned long long size) 
         _records = [saved isKindOfClass:NSDictionary.class] ? [saved mutableCopy] : [NSMutableDictionary dictionary];
         _imported = [NSMutableDictionary dictionary];
         [self rebuildNameSizeIndex];
+        [self nameLegacyRecords];
     }
     return self;
+}
+
+/// Gives the records of older builds (keyed by the disk's and the file's numbers, without a name) the name of their
+/// file, from the scans of the folders opened before (a path, a size and a time of the last change each): the Windows
+/// app finds a file by its name and size only, and so does this one on another disk. Once: named, they are saved.
+- (void)nameLegacyRecords {
+    if (!_legacyBySizeAndTime.count) return;
+    NSURL *scans = [POAnalysisCache.fileURL.URLByDeletingLastPathComponent URLByAppendingPathComponent:@"Scans" isDirectory:YES];
+    NSMutableDictionary<NSString *, id> *names = [NSMutableDictionary dictionary];   // size-time → name, NSNull when two
+    for (NSString *file in [NSFileManager.defaultManager contentsOfDirectoryAtPath:scans.path error:NULL]) {
+        if (![file.pathExtension isEqualToString:@"plist"]) continue;
+        @autoreleasepool {
+            NSDictionary *saved = [NSDictionary dictionaryWithContentsOfURL:[scans URLByAppendingPathComponent:file]];
+            NSDictionary *files = [saved isKindOfClass:NSDictionary.class] ? saved[@"files"] : nil;
+            if (![files isKindOfClass:NSDictionary.class]) continue;
+            [files enumerateKeysAndObjectsUsingBlock:^(NSString *path, NSDictionary *record, BOOL *stop) {
+                NSString *stamp = [record isKindOfClass:NSDictionary.class] ? record[@"stamp"] : nil;
+                if (![stamp isKindOfClass:NSString.class]) return;
+                NSString *sizeAndTime = [stamp componentsSeparatedByString:@"."].firstObject;
+                if (!self->_legacyBySizeAndTime[sizeAndTime]) return;
+                NSString *name = path.lastPathComponent.precomposedStringWithCanonicalMapping.lowercaseString;
+                id known = names[sizeAndTime];
+                names[sizeAndTime] = !known || [known isEqual:name] ? name : NSNull.null;
+            }];
+        }
+    }
+    __block NSUInteger named = 0;
+    [_records.copy enumerateKeysAndObjectsUsingBlock:^(NSString *key, NSDictionary *record, BOOL *stop) {
+        if (record[@"name"] || [key containsString:@"|"]) return;
+        NSArray<NSString *> *numbers = [key componentsSeparatedByString:@"-"];
+        if (numbers.count != 4) return;
+        NSString *name = names[[NSString stringWithFormat:@"%@-%@", numbers[2], numbers[3]]];
+        if (![name isKindOfClass:NSString.class]) return;
+        NSMutableDictionary *withName = [record mutableCopy];
+        withName[@"name"] = name;
+        withName[@"size"] = @(numbers[2].longLongValue);
+        self->_records[key] = withName;
+        named++;
+    }];
+    if (!named) return;
+    [self rebuildNameSizeIndex];
+    _unsaved++;
+    [self save];
 }
 
 - (void)indexRecord:(NSString *)key record:(NSDictionary *)record {

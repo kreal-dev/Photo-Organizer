@@ -14,6 +14,8 @@ public enum DateSource
     NeighborsMonth = 6,  // the numbered shots before and after it are from the same month
     Manual = 7,          // set by the user in the app (see ManualDates)
     TakeoutFolder = 8,   // nothing else: the year of the Google Takeout folder it is in ("Фото 2023 г", "Photos from 2023")
+    FileTime = 9,        // nothing else: the file's own date, where it is the shot's (iCloud downloads keep the date
+                         // Photos gives them); not on a day files were copied (see Scanner.DateFromFileTimes)
 }
 
 /// <summary>How much of the date is actually known.</summary>
@@ -137,6 +139,7 @@ public sealed class PhotoItem
         DateSource.Takeout => L("Дата из Google Takeout (.json)"),
         DateSource.Copy => L("Дата другой копии этого снимка"),
         DateSource.TakeoutFolder => L("Год из названия папки"),
+        DateSource.FileTime => L("Дата файла"),
         _ => L("Без даты"),
     };
 

@@ -106,6 +106,68 @@ public sealed class ConfirmDialog : Dialog
 }
 
 /// <summary>
+/// "Сделать как в образце": which of the library's folders is the reference (not changed) and which is made the same,
+/// with what that comes to (Mirror). As on the Mac.
+/// </summary>
+public sealed class MirrorDialog : Dialog
+{
+    readonly ComboBox _reference = new() { HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 0, 0, 10) };
+    readonly ComboBox _target = new() { HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(0, 0, 0, 10) };
+    readonly TextBlock _summary;
+    readonly Button _do;
+    readonly IReadOnlyList<string> _roots;
+    readonly IReadOnlyList<PhotoItem> _items;
+    public Mirror? Chosen { get; private set; }
+
+    MirrorDialog(Window owner, IReadOnlyList<string> roots, IReadOnlyList<PhotoItem> items) : base(owner, L("Сделать как в образце"), 520)
+    {
+        _roots = roots;
+        _items = items;
+        Heading(L("Сделать как в образце"));
+        Note(L("Образец (не меняется):"), "Secondary", 4);
+        Body.Children.Add(_reference);
+        Note(L("Сделать таким же:"), "Secondary", 4);
+        Body.Children.Add(_target);
+        foreach (string root in roots)
+        {
+            _reference.Items.Add(root);
+            _target.Items.Add(root);
+        }
+        _reference.SelectedIndex = 0;
+        _target.SelectedIndex = 1;
+        _summary = Note("", "Secondary", 4);
+        _do = AddButton(L("Сделать"), () => DialogResult = true, primary: true);
+        AddButton(L("Отмена"), () => DialogResult = false).IsCancel = true;
+        Finish();
+        _reference.SelectionChanged += (_, _) => Update();
+        _target.SelectionChanged += (_, _) => Update();
+        Update();
+    }
+
+    void Update()
+    {
+        if (_reference.SelectedIndex < 0 || _target.SelectedIndex < 0 || _reference.SelectedIndex == _target.SelectedIndex)
+        {
+            Chosen = null;
+            _summary.Text = L("Выберите две разные папки.");
+            _do.IsEnabled = false;
+            return;
+        }
+        var mirror = Chosen = new Mirror(_items, _roots[_reference.SelectedIndex], _roots[_target.SelectedIndex]);
+        _summary.Text = F("В «%@»: уже на месте — %@; переложить в папки образца — %@; скопировать из образца — %@; в Корзину (копии того, что есть в образце) — %@; остаются как есть (есть только там) — %@. Образец не меняется. Отменить перенос и копирование — ⌘Z.",
+                          Path.GetFileName(Path.TrimEndingDirectorySeparator(mirror.Target)), Number(mirror.InPlace), Number(mirror.Moves.Count),
+                          Number(mirror.Copies.Count), Number(mirror.Trash.Count), Number(mirror.Kept.Count)).Replace("⌘Z", "Ctrl+Z");
+        _do.IsEnabled = mirror.Moves.Count + mirror.Copies.Count + mirror.Trash.Count > 0;
+    }
+
+    public static Mirror? Ask(Window owner, IReadOnlyList<string> roots, IReadOnlyList<PhotoItem> items)
+    {
+        var dialog = new MirrorDialog(owner, roots, items);
+        return dialog.ShowDialog() == true ? dialog.Chosen : null;
+    }
+}
+
+/// <summary>
 /// "Разложить…" of a section: the name of the folder, and whether its files lie in it together or in folders by year,
 /// month or day (named as in "Разложить по папкам").
 /// </summary>

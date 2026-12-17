@@ -7,6 +7,7 @@
 #import "POPlan.h"
 #import "POOrganizer.h"
 #import "POSimilarCopies.h"
+#import "POMirror.h"
 #import "POVKAlbum.h"
 #import "POVKBrowserCookies.h"
 #import <CommonCrypto/CommonCryptor.h>
@@ -157,8 +158,8 @@ int main(void) {
         WriteImage([root URLByAppendingPathComponent:@"trip/thumb.jpg"], UTTypeJPEG, 160, 120, 0.6, @"2023:01:02 03:04:05");
         NSURL *png = [root URLByAppendingPathComponent:@"deep/er/shot.png"];
         WriteImage(png, UTTypePNG, 800, 600, 0.8, nil);
-        NSDate *fileDate = [NSDate dateWithTimeIntervalSince1970:1551960000]; // 7 March 2019, noon UTC
-        [fm setAttributes:@{NSFileCreationDate: fileDate, NSFileModificationDate: fileDate} ofItemAtPath:png.path error:NULL];
+        // Written today with the dated files, whose own dates are other days: today is the day of a copy, and the
+        // file's date is not the shot's — the PNG stays undated.
         // Small frame size on purpose: a video must never be flagged as a thumbnail.
         CHECK(WriteVideo([root URLByAppendingPathComponent:@"trip/clip.mov"], @"2020-08-09T12:00:00+0000"));
         [@"not a photo" writeToURL:[root URLByAppendingPathComponent:@"trip/notes.txt"] atomically:YES encoding:NSUTF8StringEncoding error:NULL];
@@ -333,9 +334,34 @@ int main(void) {
                 NSInteger year = [calendar component:NSCalendarUnitYear fromDate:item.date];
                 BOOL isExport = [item.relativePath isEqualToString:@"export.mov"];
                 CHECK(year == (isExport ? 2019 : item.isVideo ? 2022 : 2021), @"%@ → %ld", item.relativePath, year);
-                CHECK(item.dateSource == (isExport ? PODateSourceFile : item.isVideo ? PODateSourceName : PODateSourceEXIF), @"%@", item.relativePath);
+                // The export's own date is the file's: nothing else that day says it is a copy's.
+                CHECK(item.dateSource == (isExport ? PODateSourceFileTime : item.isVideo ? PODateSourceName : PODateSourceEXIF), @"%@", item.relativePath);
             }
             [fm removeItemAtURL:dated error:NULL];
+
+            // The file's date where nothing else dates a file (iCloud downloads keep the shot's): taken, unless files
+            // with dates of their own were copied that day.
+            {
+                NSURL *cloud = [root URLByAppendingPathComponent:@"cloud"];
+                NSURL *kept = [cloud URLByAppendingPathComponent:@"IMG_0335.JPG"], *copied = [cloud URLByAppendingPathComponent:@"IMG_0336.JPG"];
+                WriteImage(kept, UTTypeJPEG, 400, 300, 0.2, nil);
+                WriteImage(copied, UTTypeJPEG, 400, 300, 0.5, nil);
+                WriteImage([cloud URLByAppendingPathComponent:@"other.jpg"], UTTypeJPEG, 400, 300, 0.8, @"2015:05:05 10:00:00");
+                NSDate *shot = [NSDate dateWithTimeIntervalSince1970:1491652800];   // 8 April 2017, noon UTC
+                [fm setAttributes:@{NSFileCreationDate: shot, NSFileModificationDate: shot} ofItemAtPath:kept.path error:NULL];
+                POPlan *cloudPlan = Scan(cloud);
+                for (POPhotoItem *item in cloudPlan.items) {
+                    NSString *name = item.url.lastPathComponent;
+                    if ([name isEqualToString:@"IMG_0335.JPG"]) {
+                        CHECK(item.dateSource == PODateSourceFileTime && [calendar component:NSCalendarUnitYear fromDate:item.date] == 2017,
+                              @"%@ %ld", item.date, (long)item.dateSource);
+                    } else if ([name isEqualToString:@"IMG_0336.JPG"]) {
+                        CHECK(item.isUndated, @"%@ %ld", item.date, (long)item.dateSource);   // copied with other.jpg
+                    }
+                }
+                CHECK(cloudPlan.items.count == 3);
+                [fm removeItemAtURL:cloud error:NULL];
+            }
         }
 
         // Dates from neighbours in a numbered series
@@ -805,6 +831,43 @@ int main(void) {
             CHECK(after.count == before.count + 3, @"%@", after);   // two files and the 2022 folder
             CHECK([fm fileExistsAtPath:[mix URLByAppendingPathComponent:@"Screenshot_20230330-203538.png"].path]);
             [fm removeItemAtURL:[root URLByAppendingPathComponent:@"merge"] error:NULL];
+        }
+
+        // "Сделать как в образце": the reference stays as it is; the target gets its files where the reference has
+        // them — moved when it has them elsewhere, copied when it lacks them — and its copies of them go to the Trash.
+        {
+            NSURL *reference = [root URLByAppendingPathComponent:@"mirror/9100"], *target = [root URLByAppendingPathComponent:@"mirror/WD"];
+            WriteImage([reference URLByAppendingPathComponent:@"2016/IMG_1.JPG"], UTTypeJPEG, 900, 700, 0.1, @"2016:01:01 10:00:00");
+            WriteImage([reference URLByAppendingPathComponent:@"2017/IMG_2.JPG"], UTTypeJPEG, 900, 700, 0.2, nil);
+            WriteImage([reference URLByAppendingPathComponent:@"2026/IMG_3.JPG"], UTTypeJPEG, 900, 700, 0.3, @"2026:05:05 10:00:00");
+            [fm createDirectoryAtURL:[target URLByAppendingPathComponent:@"2016"] withIntermediateDirectories:YES attributes:nil error:NULL];
+            [fm createDirectoryAtURL:[target URLByAppendingPathComponent:@"No Date"] withIntermediateDirectories:YES attributes:nil error:NULL];
+            [fm copyItemAtURL:[reference URLByAppendingPathComponent:@"2016/IMG_1.JPG"] toURL:[target URLByAppendingPathComponent:@"2016/IMG_1.JPG"] error:NULL];
+            [fm copyItemAtURL:[reference URLByAppendingPathComponent:@"2017/IMG_2.JPG"] toURL:[target URLByAppendingPathComponent:@"No Date/IMG_2.JPG"] error:NULL];
+            // A copy the reference got rid of, and a file only the target has.
+            [fm copyItemAtURL:[reference URLByAppendingPathComponent:@"2016/IMG_1.JPG"] toURL:[target URLByAppendingPathComponent:@"2016/IMG_1 (2).JPG"] error:NULL];
+            WriteImage([target URLByAppendingPathComponent:@"2016/own.jpg"], UTTypeJPEG, 900, 700, 0.6, @"2016:02:02 10:00:00");
+            NSArray<NSString *> *referenceBefore = Tree(reference);
+            NSArray<NSString *> *referenceFingerprint = ContentFingerprint(reference);
+            POScanner *scanner = [[POScanner alloc] initWithRootURLs:@[reference, target]];
+            NSArray<POPhotoItem *> *items = [scanner scanWithProgress:nil];
+            POMirror *mirror = [[POMirror alloc] initWithItems:items reference:reference target:target];
+            CHECK(mirror.inPlace == 1 && mirror.moves.count == 1 && mirror.copies.count == 1 && mirror.trash.count == 1 && mirror.kept.count == 1,
+                  @"%lu %lu %lu %lu %lu", (unsigned long)mirror.inPlace, (unsigned long)mirror.moves.count, (unsigned long)mirror.copies.count,
+                  (unsigned long)mirror.trash.count, (unsigned long)mirror.kept.count);
+            CHECK([mirror.moves.firstObject.relativePath isEqualToString:@"No Date/IMG_2.JPG"] && [[mirror folderForItem:mirror.moves.firstObject] isEqualToString:@"2017"]);
+            CHECK([mirror.copies.firstObject.relativePath isEqualToString:@"2026/IMG_3.JPG"] && [[mirror folderForItem:mirror.copies.firstObject] isEqualToString:@"2026"]);
+            CHECK([mirror.trash.firstObject.url.lastPathComponent isEqualToString:@"IMG_1 (2).JPG"], @"%@", mirror.trash.firstObject.relativePath);
+            CHECK([mirror.kept.firstObject.url.lastPathComponent isEqualToString:@"own.jpg"]);
+            POOrganizeResult *moved = [POOrganizer moveItems:mirror.moves rootURL:target progress:nil folder:^NSString *(POPhotoItem *item) { return [mirror folderForItem:item]; }];
+            POOrganizeResult *copied = [POOrganizer copyItems:mirror.copies rootURL:target skipSameContent:NO progress:nil cancelled:nil
+                                                       folder:^NSString *(POPhotoItem *item) { return [mirror folderForItem:item]; }];
+            CHECK(moved.errors.count == 0 && copied.errors.count == 0 && moved.records.count == 1 && copied.records.count == 1);
+            NSArray<NSString *> *targetAfter = Tree(target);
+            for (NSString *path in @[@"2016/IMG_1.JPG", @"2017/IMG_2.JPG", @"2026/IMG_3.JPG", @"2016/own.jpg"])
+                CHECK([targetAfter containsObject:path], @"%@ not in %@", path, targetAfter);
+            CHECK([Tree(reference) isEqualToArray:referenceBefore] && [ContentFingerprint(reference) isEqualToArray:referenceFingerprint]);
+            [fm removeItemAtURL:[root URLByAppendingPathComponent:@"mirror"] error:NULL];
         }
 
         // Organizing by type, by format, by person, and screenshots to a folder of their own.

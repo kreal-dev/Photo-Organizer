@@ -89,6 +89,7 @@ public sealed class MainWindow : Window
     Suggester? _suggester;
     List<Person> _people = [];
     List<List<PhotoItem>> _copySets = [];
+    Plan? _copySetsPlan;   // the plan _copySets were found for: "Сделать как в образце" waits for them
     List<PhotoItem>? _similarItems;   // the last search by photo (or by a person's face); null before any
     string _similarTitle = "";
     List<PhotoItem>? _objectResults;
@@ -688,6 +689,12 @@ public sealed class MainWindow : Window
             add.Click += (_, _) => AddFolder();
             menu.Items.Add(add);
         }
+        if (_roots.Count > 1)
+        {
+            var mirror = new MenuItem { Header = L("Сделать как в образце…"), IsEnabled = _plan != null && _scanner == null };
+            mirror.Click += (_, _) => MirrorFolders();
+            menu.Items.Add(mirror);
+        }
         // The folder sets opened before, as File › Open Recent on the Mac.
         var recent = new MenuItem { Header = L("Открыть недавние") };
         foreach (var set in RecentFolderSets)
@@ -703,6 +710,71 @@ public sealed class MainWindow : Window
         if (menu.Items.Count > 0) menu.Items.Add(new Separator());
         menu.Items.Add(recent);
         menu.IsOpen = true;
+    }
+
+    /// <summary>
+    /// "Сделать как в образце…": one folder of the library (the reference, sorted as it should be) stays as it is, and
+    /// another is made the same: what it has elsewhere is moved to the reference's folders, what it lacks is copied
+    /// there, and its copies of what the reference has — the ones the reference got rid of — go to the Recycle Bin.
+    /// See Mirror. As on the Mac.
+    /// </summary>
+    void MirrorFolders()
+    {
+        if (_plan == null || _roots.Count < 2 || BusyWithFiles || _scanner != null || RefuseWhileCompressing()) return;
+        // The copies the reference got rid of are found by their pictures' fingerprints, which the recognition reads:
+        // before it has gone through the other drive, some of them would be left there.
+        if (_copySetsPlan != _plan || _findingCopies || _analyzer != null)
+        {
+            ConfirmDialog.Ask(this, L("Сначала дождитесь поиска похожих копий"),
+                L("Чтобы знать, какие копии на диске лишние, приложение сравнивает снимки обеих папок. Когда в строке состояния закончатся распознавание и «Поиск похожих копий…», выберите команду снова."), L("Ок"));
+            return;
+        }
+        if (MirrorDialog.Ask(this, _roots, _plan.Items) is not { } mirror) return;
+        string target = mirror.Target;
+        var cancel = _copyCancel = new CancellationTokenSource();
+        _busy = true;
+        StopAnalysis();
+        CloseViewer();
+        ShowProgress(L("Делаю как в образце…"), cancellable: true);
+        _progressCancel.Content = L("Остановить");
+        UpdateUi();
+        int total = mirror.Moves.Count + mirror.Copies.Count;
+        void Progress(int done) => Dispatcher.BeginInvoke(() =>
+        {
+            _progressText.Text = F("Делаю как в образце: %@ из %@", Number(done), Number(total));
+            _progressBar.IsIndeterminate = false;
+            _progressBar.Maximum = Math.Max(total, 1);
+            _progressBar.Value = done;
+        });
+        Task.Run(() =>
+        {
+            // The copies the reference got rid of go first: their names are then free for the files put in their place.
+            var trash = mirror.Trash.Where(i => File.Exists(i.Path)).ToList();
+            if (trash.Count > 0) Organizer.Recycle(trash.Select(i => i.Path));
+            int trashed = trash.Count(i => !File.Exists(i.Path));
+            var moved = Organizer.MoveItems(mirror.Moves, target, mirror.FolderFor, (done, _) => Progress(done));
+            var existing = Organizer.IntoExistingYearFolders(target);
+            int before = mirror.Moves.Count;
+            var copied = Organizer.CopyItems(mirror.Copies, target, item => existing(mirror.FolderFor(item)), (done, _) => Progress(before + done), token: cancel.Token);
+            return (moved, copied, trashed);
+        }).ContinueWith(task =>
+        {
+            var (moved, copied, trashed) = task.Result;
+            _busy = false;
+            _copyCancel = null;
+            foreach (var result in new[] { moved, copied })
+            {
+                if (result.Records.Count == 0) continue;
+                Organizer.WriteJournal(result, target);
+                _undo.Push(result);
+                _redo.Clear();
+            }
+            _lastMessage = F("Готово: в «%@» переложено %@, скопировано %@, в Корзину %@.%@", Path.GetFileName(Path.TrimEndingDirectorySeparator(target)),
+                             Number(moved.Records.Count), Number(copied.Records.Count), Number(trashed), copied.Stopped ? L(" Копирование остановлено.") : "");
+            _pages.Content = _library;
+            ShowErrors([.. moved.Errors, .. copied.Errors], L("Не всё удалось сделать"));
+            Rescan();
+        }, TaskScheduler.FromCurrentSynchronizationContext());
     }
 
     /// <summary>Up to ten folder sets opened before, the latest first (only those still there).</summary>
@@ -1069,6 +1141,7 @@ public sealed class MainWindow : Window
         if (plan != _plan || _closing || _busy) return;
         SimilarCopies.Mark(plan.Items, sets);
         _copySets = sets;
+        _copySetsPlan = plan;
         if (SimilarCopies.ShareDates(_copySets) > 0)
         {
             plan.SortItemsByDate();
@@ -1234,7 +1307,7 @@ public sealed class MainWindow : Window
 
     /// <summary>
     /// Sections by year, month or day. A file whose date is known less precisely than that goes into a section of its
-    /// own ("2019") instead of a made-up month or day, and undated files close the list.
+    /// own ("2019") instead of a made-up month or day, and undated files open the list, before the earliest year.
     /// </summary>
     static List<Section> SectionsByDate(List<PhotoItem> items)
     {
@@ -1271,7 +1344,8 @@ public sealed class MainWindow : Window
             current.Add(item);
         }
         Flush();
-        if (undated.Count > 0) sections.Add(new Section(L("Без даты"), FilesDetail(undated.Count), "calendar-warning", undated));
+        // Before the earliest year: the last year scrolled to its end shows its last photos, not the undated ones.
+        if (undated.Count > 0) sections.Insert(0, new Section(L("Без даты"), FilesDetail(undated.Count), "calendar-warning", undated));
         return sections;
     }
 

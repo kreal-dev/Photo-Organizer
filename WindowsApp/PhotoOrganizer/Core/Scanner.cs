@@ -70,6 +70,7 @@ public sealed partial class Scanner
         DateFromTakeoutSidecars(items, _sidecars);
         DateFromNeighbors(items);
         DateFromTakeoutFolders(items);
+        DateFromFileTimes(items);
         ManualDates.ApplyTo(items);
         FindDuplicates(items, caches, progress, token);
         if (token.IsCancellationRequested) return null;
@@ -243,6 +244,46 @@ public sealed partial class Scanner
 
     [GeneratedRegex(@"^(?:(?:photos from|фото за|фото) )?(\d{4})(?: ?г\.?| год)?$", RegexOptions.IgnoreCase)]
     private static partial Regex TakeoutYearFolder();
+
+    /// <summary>
+    /// The file's own date for a file nothing else dates, where it is the shot's: iCloud downloads keep the date Photos
+    /// gives the picture (88 000 of 109 000 dated files of a library were within a day of it). Not on a day files were
+    /// copied: a day on which most of the files with a date of their own have another, or on which 200
+    /// or more files have none and none has one — the file's date is the day of the copy there. The year of the folder
+    /// a file is in gives way to it only when it is of that year. As on the Mac.
+    /// </summary>
+    public static void DateFromFileTimes(List<PhotoItem> items)
+    {
+        var dated = new Dictionary<DateTime, int>();
+        var agreeing = new Dictionary<DateTime, int>();
+        var undated = new Dictionary<DateTime, int>();
+        foreach (var item in items)
+        {
+            if (item.FileDate is not { } fileDate) continue;
+            var day = fileDate.Date;
+            if (item.DateSource is DateSource.Exif or DateSource.Name or DateSource.Takeout)
+            {
+                dated[day] = dated.GetValueOrDefault(day) + 1;
+                if (Math.Abs((item.Date - fileDate).TotalDays) <= 1.5) agreeing[day] = agreeing.GetValueOrDefault(day) + 1;
+            }
+            else if (item.Undated || item.DateSource is DateSource.TakeoutFolder or DateSource.FileTime)
+            {
+                undated[day] = undated.GetValueOrDefault(day) + 1;
+            }
+        }
+        foreach (var item in items)
+        {
+            if (item.FileDate is not { } fileDate || fileDate.Year < 1990 || fileDate > DateTime.Now.AddDays(1)) continue;
+            bool folderYear = item.DateSource == DateSource.TakeoutFolder && fileDate.Year == item.Date.Year;
+            if (!item.Undated && !folderYear) continue;
+            var day = fileDate.Date;
+            int withDate = dated.GetValueOrDefault(day);
+            if (withDate >= 1 && agreeing.GetValueOrDefault(day) * 2 < withDate) continue;
+            if (withDate == 0 && undated.GetValueOrDefault(day) >= 200) continue;
+            item.Date = fileDate;
+            item.DateSource = DateSource.FileTime;
+        }
+    }
 
     /// <summary>
     /// The year of the folder a file is in for a file nothing else dates: a Google Takeout one ("Фото 2023 г", "Photos
@@ -497,9 +538,25 @@ public sealed partial class Scanner
 
     void FindDuplicates(List<PhotoItem> items, Dictionary<string, ScanCache> caches, Action<ScanPhase, int, int>? progress, CancellationToken token)
     {
-        // Only files that share their size with another file can be identical, so only those get hashed.
-        var candidates = items.Where(i => i.FileSize > 0 && !i.CloudOnly).GroupBy(i => i.FileSize)
-                              .Where(g => g.Count() > 1).SelectMany(g => g).ToList();
+        // Only files that share their size with another file can be identical. One name and one size are one file: such
+        // files are copies of each other without reading them (two copies of an archive, each 100 000 files, are not
+        // read whole from a hard drive for hours). Only files of one size under different names are compared by their
+        // contents — one file of each name and size, whose hash stands for all of them. As on the Mac.
+        var sets = new List<List<PhotoItem>>();
+        var sameNames = new List<List<PhotoItem>>();
+        var namesakes = new Dictionary<PhotoItem, List<PhotoItem>>(ReferenceEqualityComparer.Instance);
+        foreach (var bucket in items.Where(i => i.FileSize > 0 && !i.CloudOnly).GroupBy(i => i.FileSize).Where(g => g.Count() > 1))
+        {
+            var byName = bucket.GroupBy(i => i.Name.Normalize(System.Text.NormalizationForm.FormC).ToLowerInvariant()).Select(g => g.ToList()).ToList();
+            if (byName.Count == 1)
+            {
+                sameNames.Add(byName[0]);
+                continue;
+            }
+            foreach (var group in byName)
+                namesakes[group.FirstOrDefault(i => caches[i.Root].HashFor(i) != null) ?? group[0]] = group;
+        }
+        var candidates = namesakes.Keys.ToList();
         ForEach(candidates, ScanPhase.Duplicates, progress, item =>
         {
             var cache = caches[item.Root];
@@ -511,7 +568,24 @@ public sealed partial class Scanner
         if (token.IsCancellationRequested) return;
         foreach (var bucket in candidates.Where(i => i.ContentHash != null).GroupBy(i => (i.FileSize, i.ContentHash)))
         {
-            var set = bucket.ToList();
+            var set = new List<PhotoItem>();
+            foreach (var representative in bucket)
+                foreach (var item in namesakes[representative])
+                {
+                    item.ContentHash ??= representative.ContentHash;
+                    set.Add(item);
+                }
+            sets.Add(set);
+        }
+        foreach (var group in sameNames)
+        {
+            // Linked by name and size: what one of them was hashed to before goes for the others.
+            string? known = group.Select(i => i.ContentHash ?? caches[i.Root].HashFor(i)).FirstOrDefault(h => h != null);
+            if (known != null) foreach (var item in group) item.ContentHash ??= known;
+            sets.Add(group);
+        }
+        foreach (var set in sets)
+        {
             if (set.Count < 2) continue;
             set.Sort(CompareAsOriginal);
             var original = set[0];

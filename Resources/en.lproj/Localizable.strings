@@ -379,6 +379,8 @@
 "из названия папки «%@»" = "from the folder name “%@”";
 "дата файла — часто это день, когда файл скопировали" = "the file’s date — often the day it was copied";
 "Перейти к %@ году" = "Go to %@";
+"Перейти к файлам без даты" = "Go to the files without a date";
+"Дата файла" = "File date";
 "Месяц по соседним кадрам серии" = "Month from neighbouring shots of the series";
 "Дата задана вручную" = "Date set by hand";
 "Дата из Google Takeout (.json)" = "Date from Google Takeout (.json)";
@@ -678,3 +680,18 @@
 "B-кадры будут убраны" = "B-frames will be removed";
 "Пересоберутся без B-кадров %@: %@." = "%@ will be rebuilt without B-frames: %@.";
 "%@: сжимать нечего" = "%@: nothing to squeeze";
+"Сделать как в образце…" = "Make Like the Reference…";
+"Сделать как в образце" = "Make Like the Reference";
+"Сначала дождитесь поиска похожих копий" = "Wait for the search for similar copies first";
+"Чтобы знать, какие копии на диске лишние, приложение сравнивает снимки обеих папок. Когда в строке состояния закончатся распознавание и «Поиск похожих копий…», выберите команду снова." = "To know which copies on the drive are extra, the app compares the pictures of both folders. When recognition and “Looking for similar copies…” are gone from the status line, choose the command again.";
+"Образец (не меняется):" = "Reference (not changed):";
+"Сделать таким же:" = "Make the same:";
+"Сделать" = "Do It";
+"Выберите две разные папки." = "Choose two different folders.";
+"В «%@»: уже на месте — %@; переложить в папки образца — %@; скопировать из образца — %@; в Корзину (копии того, что есть в образце) — %@; остаются как есть (есть только там) — %@. Образец не меняется. Отменить перенос и копирование — ⌘Z." = "In “%@”: already in place — %@; to move into the reference’s folders — %@; to copy from the reference — %@; to the Trash (copies of what the reference has) — %@; staying as they are (only there) — %@. The reference is not changed. Undo the moves and copies with ⌘Z.";
+"Делаю как в образце…" = "Making it like the reference…";
+"«как в образце» для «%@»" = "“like the reference” for “%@”";
+"Делаю как в образце: %@ из %@" = "Making it like the reference: %@ of %@";
+"Готово: в «%@» переложено %@, скопировано %@, в Корзину %@.%@" = "Done: in “%@” %@ moved, %@ copied, %@ to the Trash.%@";
+" Копирование остановлено." = " Copying stopped.";
+"Не всё удалось сделать" = "Not everything could be done";

@@ -512,7 +512,10 @@ public static class Organizer
         {
             string directory = Path.Combine(AppData.Directory, "Журнал");
             Directory.CreateDirectory(directory);
-            string path = Path.Combine(directory, DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss") + ".txt");
+            // Two runs in one second (moving, then copying, for "Сделать как в образце") each keep a file: "… (2).txt".
+            string stamp = DateTime.Now.ToString("yyyy-MM-dd HH-mm-ss");
+            string path = Path.Combine(directory, stamp + ".txt");
+            for (int n = 2; File.Exists(path); n++) path = Path.Combine(directory, $"{stamp} ({n}).txt");
             // The same header as on the Mac.
             var text = new StringBuilder($"# {root}\n# {(result.IsCopy ? "копирование (оригиналы на месте)" : "перемещение")}\n# куда\t← откуда\n");
             foreach (var record in result.Records) text.Append($"{record.To}\t← {record.From}\n");

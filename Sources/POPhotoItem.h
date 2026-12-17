@@ -14,6 +14,8 @@ typedef NS_ENUM(NSInteger, PODateSource) {
     PODateSourceManual,      // set by the user in the app (see POManualDates.h)
     PODateSourceTakeoutFolder,  // nothing else: the year of the folder it is in — a Google Takeout one ("Фото 2023 г",
                                 // "Photos from 2023"), or one named by the year ("2023", "2023 год")
+    PODateSourceFileTime,       // nothing else: the file's own date, where it is the shot's — files downloaded from
+                                // iCloud keep the date Photos gives them; not on a day files were copied (see POScanner)
 };
 
 /// How much of the date is actually known.

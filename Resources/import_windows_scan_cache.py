@@ -88,11 +88,16 @@ def record_for_entry(entry, stamp):
         if duration > 0:
             result['duration'] = duration
         if ticks is not None:
-            result['date'] = datetime.datetime(1, 1, 1) + datetime.timedelta(microseconds=ticks / 10)
+            # Windows keeps the wall-clock time the camera wrote; the Mac keeps that time as read in its own zone.
+            wall = datetime.datetime(1, 1, 1) + datetime.timedelta(microseconds=ticks // 10)
+            try:
+                result['date'] = wall.astimezone().astimezone(datetime.timezone.utc).replace(tzinfo=None)
+            except (OverflowError, OSError, ValueError):
+                result['date'] = wall
         if place is not None:
             result['place'] = list(place)
     if entry['hash'] is not None:
-        result['hash'] = entry['hash']
+        result['hash'] = entry['hash'].lower()   # Windows writes SHA-256 in capitals, the Mac in small letters
     return result
 
 

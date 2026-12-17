@@ -124,13 +124,15 @@ public sealed class PhotoGrid : Grid
         // The strip of years goes by the files' own dates, as on the Mac: the first file of each later year.
         _yearStarts.Clear();
         int last = 0;
+        // The undated files, a section of their own before the earliest year: the strip's first entry (year 0).
+        if (sections.Count > 0 && sections[0].Items.Count > 0 && sections[0].Items.All(item => item.Undated)) _yearStarts.Add((0, 0));
         for (int i = 0; i < _flat.Count; i++)
         {
             if (_flat[i].Undated || _flat[i].Date.Year <= last) continue;
             last = _flat[i].Date.Year;
             _yearStarts.Add((last, i));
         }
-        _yearBarWidth = _yearStarts.Count > 1 ? 46 : 0;
+        _yearBarWidth = _yearStarts.Count > 1 ? _yearStarts[0].Year == 0 ? 64 : 46 : 0;
         _rows.Clear();
         _cells.Clear();
         Relayout();
@@ -213,7 +215,8 @@ public sealed class PhotoGrid : Grid
                     if (nextYear < _yearStarts.Count && _yearStarts[nextYear].Index == place)
                     {
                         // A year that starts with the section's first row jumps to the section's title.
-                        _yearPositions.Add((_yearStarts[nextYear].Year.ToString(), start == 0 ? sectionTop : y - 10));
+                        int year = _yearStarts[nextYear].Year;
+                        _yearPositions.Add((year == 0 ? L("Без даты") : year.ToString(), start == 0 ? sectionTop : y - 10));
                         nextYear++;
                     }
                     _cells.Add(new Rect(Inset + column * (_cell + Spacing), y, _cell, _cell));
@@ -236,8 +239,9 @@ public sealed class PhotoGrid : Grid
         if (YearBarWidth == 0) return;
         foreach (var (year, y) in _yearPositions)
         {
-            var text = new TextBlock { Text = year, Width = 46, Height = 22, TextAlignment = TextAlignment.Center, FontSize = 12, Cursor = Cursors.Hand, Padding = new Thickness(0, 3, 0, 0), Tag = year, Background = Brushes.Transparent,
-                                       ToolTip = F("Перейти к %@ году", year) };
+            bool undated = !char.IsAsciiDigit(year[0]);
+            var text = new TextBlock { Text = year, Width = YearBarWidth, Height = 22, TextAlignment = TextAlignment.Center, FontSize = 12, Cursor = Cursors.Hand, Padding = new Thickness(0, 3, 0, 0), Tag = year, Background = Brushes.Transparent,
+                                       ToolTip = undated ? L("Перейти к файлам без даты") : F("Перейти к %@ году", year) };
             text.MouseLeftButtonDown += (_, e) => { _scroll.ScrollToVerticalOffset(y); e.Handled = true; };
             _years.Children.Add(text);
         }
